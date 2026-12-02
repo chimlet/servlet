@@ -8,12 +8,12 @@ use super::{
 use crate::task;
 use hyper::{server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
-use std::sync::Arc;
+use std::{io, sync::Arc};
 use tokio::{
     io::{AsyncRead, AsyncWrite},
     net::TcpStream,
     sync::watch,
-    time::{Instant, sleep_until},
+    time::{Instant, sleep_until, timeout_at},
 };
 
 pub(crate) async fn serve(
@@ -45,19 +45,35 @@ where
         let outcome = outcome.clone();
         async move {
             *outcome.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            let response = state.exchange(request, &outcome).await?;
+            let response = state
+                .exchange(request, &outcome)
+                .await
+                .unwrap_or_else(|never| match never {});
             let deadline = response
                 .extensions()
                 .get::<TransferDeadline>()
                 .map_or_else(|| Instant::now() + idle, |deadline| deadline.0);
-            Ok::<_, std::convert::Infallible>(
-                response.map(|body| TransferBody::new(body, deadline, transfer)),
-            )
+            // Hyper can run the next handler while writing the previous
+            // response. Wait here before giving Hyper another response to
+            // encode so each flush covers at most one final response.
+            if transfer.borrow().is_buffered() {
+                let mut previous = transfer.subscribe();
+                let flushed = previous.wait_for(|state| !state.is_buffered());
+                if timeout_at(deadline, flushed).await.is_err() || Instant::now() >= deadline {
+                    crate::telemetry::mark_current(&outcome, crate::telemetry::Outcome::TimedOut);
+                    return Err(io::Error::new(
+                        io::ErrorKind::TimedOut,
+                        "response deadline exceeded while waiting for the previous flush",
+                    ));
+                }
+            }
+            Ok(response.map(|body| TransferBody::new(body, deadline, transfer)))
         }
     });
     let mut builder = http1::Builder::new();
     builder
         .timer(TokioTimer::new())
+        .pipeline_flush(false)
         .header_read_timeout(header_timeout)
         .max_headers(64)
         .max_buf_size(16 * 1024);
@@ -79,8 +95,8 @@ where
                 // Polling Hyper may have flushed the response or started another
                 // one since the snapshot. Recheck the deadline before closing.
                 let current = *deadlines.borrow();
-                if let Some(deadline) = expired(current.deadline()) {
-                    if !current.has_buffered_deadline(deadline) {
+                if expired(current.deadline()).is_some() {
+                    if !current.is_buffered() {
                         crate::telemetry::mark_current(&current_outcome, crate::telemetry::Outcome::TimedOut);
                     }
                     shared.metrics.transport_failure();

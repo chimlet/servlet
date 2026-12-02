@@ -55,7 +55,7 @@ async fn real_services_preserve_remote_ancestry_without_baggage_and_correlate_js
                 .with_filter(trace_filter),
         );
     servlet::ecosystem::tracing::subscriber::set_global_default(subscriber).unwrap();
-    correlation::exercise();
+    let expected_correlation = correlation::exercise();
     let received = Arc::new(Mutex::new(Vec::<HeaderMap>::new()));
     let sink = received.clone();
     let downstream = App::new("downstream")
@@ -216,7 +216,7 @@ async fn real_services_preserve_remote_ancestry_without_baggage_and_correlate_js
     assert!(!format!("{spans:?}").contains("private-method"));
     assert!(!format!("{spans:?}").contains("PRIVATE-METHOD"));
     let log_text = logs.text();
-    correlation::verify(&log_text);
+    correlation::verify(&log_text, &expected_correlation);
     let events: Vec<serde_json::Value> = log_text
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())

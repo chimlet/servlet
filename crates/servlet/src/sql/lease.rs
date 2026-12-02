@@ -24,6 +24,9 @@ impl Lease {
         // In SQLx 0.9.1 this takes the socket and its permit out of the checkout.
         // Dropping the return future closes that socket and restores the permit.
         let returning = self.connection.return_to_pool();
+        // The pool has a native minimum of zero, so this empty checkout does
+        // not start detached SQLx maintenance.
+        drop(self);
         let closing = pool.close_event();
         // Check after registering the listener in case closure raced registration.
         if pool.is_closed() {
@@ -37,9 +40,6 @@ impl Lease {
                 () = closing => {}
                 _ = timeout_at(deadline, returning) => {}
             }
-            // Drop the empty SQLx checkout after the permit is restored so its
-            // minimum-connection maintenance can see if a replacement is needed.
-            drop(self);
         });
     }
 }

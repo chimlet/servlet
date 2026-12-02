@@ -1,6 +1,7 @@
 //! Explicit event parents and valid native JSON are preserved without leaking scope.
-use servlet::{telemetry, web::http::HeaderMap};
-pub(crate) fn exercise() {
+use servlet::{ecosystem::opentelemetry::trace::SpanContext, telemetry, web::http::HeaderMap};
+
+pub(crate) fn exercise() -> [SpanContext; 2] {
     let first = servlet::info_span!("first");
     let second = servlet::info_span!(parent: None, "second");
     let _entered = first.enter();
@@ -45,9 +46,12 @@ pub(crate) fn exercise() {
 
     let _entered = second.enter();
     servlet::info!(parent: &level, "explicit log-only parent");
-    assert_ne!(telemetry::current_trace_context().unwrap(), before);
+    let explicit = telemetry::current_trace_context().unwrap();
+    assert_ne!(explicit, before);
+    [before, explicit]
 }
-pub(crate) fn verify(logs: &str) {
+
+pub(crate) fn verify(logs: &str, expected: &[SpanContext; 2]) {
     let events: Vec<serde_json::Value> = logs
         .lines()
         .map(|line| serde_json::from_str(line).unwrap())
@@ -63,8 +67,10 @@ pub(crate) fn verify(logs: &str) {
     let root = find("explicit root");
     let restored = find("restored parent");
     assert_eq!(contextual["fields"]["escaped"], "quote \" and newline\n");
-    assert!(contextual["trace_id"].as_str().is_some());
-    assert_ne!(contextual["trace_id"], explicit["trace_id"]);
+    for (event, context) in [contextual, explicit].into_iter().zip(expected) {
+        assert_eq!(event["trace_id"], context.trace_id().to_string());
+        assert_eq!(event["span_id"], context.span_id().to_string());
+    }
     assert_eq!(explicit["span"]["name"], "second");
     assert!(root.get("trace_id").is_none());
     assert_eq!(contextual["span_id"], restored["span_id"]);

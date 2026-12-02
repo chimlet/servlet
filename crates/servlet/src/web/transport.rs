@@ -16,19 +16,24 @@ use tokio::{
 };
 
 #[derive(Clone, Copy, Default)]
-pub(super) struct TransferState {
-    producing: Option<Instant>,
-    // Earliest deadline of completed bodies whose bytes may still be buffered.
-    buffered: Option<Instant>,
+pub(super) enum TransferState {
+    #[default]
+    Idle,
+    Producing(Instant),
+    // The body is finished, but Hyper can still have headers or frames to write.
+    Buffered(Instant),
 }
 
 impl TransferState {
     pub(super) fn deadline(self) -> Option<Instant> {
-        self.producing.into_iter().chain(self.buffered).min()
+        match self {
+            Self::Idle => None,
+            Self::Producing(deadline) | Self::Buffered(deadline) => Some(deadline),
+        }
     }
 
-    pub(super) fn has_buffered_deadline(self, deadline: Instant) -> bool {
-        self.buffered == Some(deadline)
+    pub(super) fn is_buffered(self) -> bool {
+        matches!(self, Self::Buffered(_))
     }
 }
 
@@ -44,8 +49,8 @@ impl TransferBody {
         transfer: watch::Sender<TransferState>,
     ) -> Self {
         transfer.send_modify(|state| {
-            debug_assert!(state.producing.is_none());
-            state.producing = Some(deadline);
+            debug_assert!(matches!(state, TransferState::Idle));
+            *state = TransferState::Producing(deadline);
         });
         Self { inner, transfer }
     }
@@ -76,8 +81,10 @@ impl Drop for TransferBody {
         // Hyper no longer needs the body, even if the response forbids a body.
         // Its headers and frames can still be buffered until the next flush.
         self.transfer.send_modify(|state| {
-            state.buffered = state.deadline();
-            state.producing = None;
+            let TransferState::Producing(deadline) = *state else {
+                unreachable!("response body must own the current transfer");
+            };
+            *state = TransferState::Buffered(deadline);
         });
     }
 }
@@ -121,7 +128,7 @@ impl<T> Transport<T> {
         // Buffered bytes can belong to a previous exchange whose outcome has
         // already been recorded. Don't attribute their failure to a later one.
         if let Poll::Ready(Err(error)) = result
-            && self.transfer.borrow().buffered.is_none()
+            && !self.transfer.borrow().is_buffered()
         {
             self.record_error(error);
         }
@@ -177,8 +184,13 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Transport<T> {
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let result = Pin::new(&mut self.inner).poll_flush(cx);
         if matches!(result, Poll::Ready(Ok(()))) {
-            self.transfer
-                .send_if_modified(|state| state.buffered.take().is_some());
+            self.transfer.send_if_modified(|state| {
+                if !state.is_buffered() {
+                    return false;
+                }
+                *state = TransferState::Idle;
+                true
+            });
         }
         self.observe(cx, result)
     }

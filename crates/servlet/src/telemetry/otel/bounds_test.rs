@@ -5,7 +5,7 @@ use opentelemetry::trace::{
 };
 use opentelemetry_sdk::{
     error::OTelSdkResult,
-    trace::{SdkTracerProvider, SpanData, SpanExporter, SpanLimits},
+    trace::{Sampler, SdkTracerProvider, SpanData, SpanExporter, SpanLimits},
 };
 use std::sync::{Arc, mpsc};
 use tracing_opentelemetry::OpenTelemetrySpanExt;
@@ -122,6 +122,7 @@ fn completed_span(record: impl FnOnce(&tracing::Span, &TraceLimits)) -> SpanData
     let limits = Arc::new(TraceLimits::default());
     let (sender, receiver) = mpsc::channel();
     let provider = SdkTracerProvider::builder()
+        .with_sampler(Sampler::AlwaysOn)
         .with_simple_exporter(Capture(sender))
         .with_span_limits(SpanLimits {
             max_attributes_per_span: limits.attributes,

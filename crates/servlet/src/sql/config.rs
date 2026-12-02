@@ -36,7 +36,9 @@ pub enum PgReadiness {
 pub struct PgLimits {
     /// Maximum simultaneous connections, in 1..=1024. Size across all replicas.
     pub max_connections: u32,
-    /// Minimum maintained connections, no larger than the maximum.
+    /// Minimum connections Servlet warms at startup and replenishes in the background.
+    /// Must be no larger than the maximum. Idle or expired connections can be
+    /// retired below this target and are restored on a later bounded attempt.
     pub min_connections: u32,
     /// Total initialization allowance, capped by the remaining startup deadline.
     pub startup_timeout: Duration,

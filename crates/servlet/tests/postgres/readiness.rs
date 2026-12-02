@@ -25,7 +25,8 @@ use tokio::task::JoinSet;
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL; python3 -B scripts/postgres_test.py"]
 async fn stalled_readiness_replies_release_pool_capacity() {
-    let (_proxy, config, stall) = loopback_proxy(|kind| matches!(kind, b'B' | b'P' | b'Q')).await;
+    let (_proxy, config, stall) =
+        loopback_proxy(|kind| matches!(kind, b'B' | b'P' | b'Q'), None).await;
     let config = config
         .with_limits(PgLimits {
             max_connections: 1,
@@ -75,7 +76,7 @@ async fn stalled_readiness_replies_release_pool_capacity() {
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL; python3 -B scripts/postgres_test.py"]
 async fn successful_operation_survives_recycle_timeout_and_pool_replaces_connection() {
-    let (_proxy, config, stall) = loopback_proxy(|kind| kind == b'S').await;
+    let (_proxy, config, stall) = loopback_proxy(|kind| kind == b'S', None).await;
     let config = config
         .with_limits(PgLimits {
             max_connections: 1,
@@ -113,8 +114,121 @@ async fn successful_operation_survives_recycle_timeout_and_pool_replaces_connect
 
 #[tokio::test]
 #[ignore = "requires isolated PostgreSQL; python3 -B scripts/postgres_test.py"]
+async fn timed_out_replacement_replenishes_minimum_without_replaying_the_operation() {
+    let (_proxy, config, stall) = loopback_proxy(|kind| kind == b'S', Some(2)).await;
+    let config = config
+        .with_limits(PgLimits {
+            max_connections: 1,
+            min_connections: 1,
+            acquire_timeout: Duration::from_millis(500),
+            ..PgLimits::default()
+        })
+        .unwrap()
+        .with_readiness(PgReadiness::NotRequired)
+        .unwrap();
+    let (running, database, metrics) = operations::start_with_config("lookup", config).await;
+    let original_pid = successful_query_with_stalled_return(&database, &stall).await;
+
+    timeout(Duration::from_secs(2), stall.replacement_started.notified())
+        .await
+        .expect("replenishment should open a replacement without demand from a query");
+    timeout(
+        Duration::from_millis(900),
+        stall.replacement_closed.notified(),
+    )
+    .await
+    .expect("the first stalled replacement should close at the acquisition deadline");
+    timeout(Duration::from_secs(2), async {
+        while database.pool().num_idle() == 0 {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .expect("the minimum should recover after the replacement times out");
+
+    let replacement_pid: i32 = query_scalar("SELECT pg_backend_pid()")
+        .fetch_one(database.pool())
+        .await
+        .unwrap();
+    assert_ne!(replacement_pid, original_pid);
+    assert_eq!(stall.accepted.load(Ordering::Relaxed), 3);
+    operations::outcome(&metrics, "lookup", "ok", 1);
+    operations::stop(running, database).await;
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL; python3 -B scripts/postgres_test.py"]
+async fn pool_shutdown_interrupts_a_stalled_replacement_handshake() {
+    let (_proxy, config, stall) = loopback_proxy(|kind| kind == b'S', Some(2)).await;
+    let config = config
+        .with_limits(PgLimits {
+            max_connections: 1,
+            min_connections: 1,
+            acquire_timeout: Duration::from_secs(2),
+            ..PgLimits::default()
+        })
+        .unwrap()
+        .with_readiness(PgReadiness::NotRequired)
+        .unwrap();
+    let (running, database, metrics) = operations::start_with_config("lookup", config).await;
+    successful_query_with_stalled_return(&database, &stall).await;
+    timeout(Duration::from_secs(4), stall.replacement_started.notified())
+        .await
+        .expect("replenishment should be inside the stalled handshake");
+
+    operations::outcome(&metrics, "lookup", "ok", 1);
+    operations::stop(running, database).await;
+    timeout(Duration::from_secs(1), stall.replacement_closed.notified())
+        .await
+        .expect("pool cleanup should have released the replacement socket");
+    assert_eq!(stall.accepted.load(Ordering::Relaxed), 2);
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL; python3 -B scripts/postgres_test.py"]
+async fn a_healthy_idle_connection_remains_usable_during_replenishment() {
+    let (_proxy, config, stall) = loopback_proxy(|_| false, Some(3)).await;
+    let config = config
+        .with_limits(PgLimits {
+            max_connections: 2,
+            min_connections: 2,
+            acquire_timeout: Duration::from_secs(2),
+            ..PgLimits::default()
+        })
+        .unwrap()
+        .with_readiness(PgReadiness::NotRequired)
+        .unwrap();
+    let (running, pool) = start(config).await;
+    timeout(Duration::from_secs(1), async {
+        while pool.num_idle() != 2 {
+            sleep(Duration::from_millis(5)).await;
+        }
+    })
+    .await
+    .unwrap();
+    drop(pool.try_acquire().unwrap().detach());
+    timeout(Duration::from_secs(2), stall.replacement_started.notified())
+        .await
+        .expect("retiring a connection should trigger replenishment");
+
+    let value: i32 = timeout(
+        Duration::from_millis(500),
+        query_scalar("SELECT 42").fetch_one(&pool),
+    )
+    .await
+    .expect("a stalled replacement should not hold the remaining connection")
+    .unwrap();
+    assert_eq!(value, 42);
+    stop(running, pool).await;
+    timeout(Duration::from_secs(1), stall.replacement_closed.notified())
+        .await
+        .expect("pool cleanup should have released the replacement socket");
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL; python3 -B scripts/postgres_test.py"]
 async fn pool_shutdown_interrupts_stalled_return_before_recycle_timeout() {
-    let (_proxy, config, stall) = loopback_proxy(|kind| kind == b'S').await;
+    let (_proxy, config, stall) = loopback_proxy(|kind| kind == b'S', None).await;
     let config = config
         .with_limits(PgLimits {
             max_connections: 1,
@@ -164,9 +278,14 @@ struct ReplyStall {
     armed: AtomicBool,
     accepted: AtomicUsize,
     withheld: Notify,
+    replacement_started: Notify,
+    replacement_closed: Notify,
 }
 
-async fn loopback_proxy(stall_on: fn(u8) -> bool) -> (JoinSet<()>, PgConfig, Arc<ReplyStall>) {
+async fn loopback_proxy(
+    stall_on: fn(u8) -> bool,
+    stall_handshake: Option<usize>,
+) -> (JoinSet<()>, PgConfig, Arc<ReplyStall>) {
     let mut url = url::Url::parse(&std::env::var("SERVLET_TEST_PG_URL").unwrap()).unwrap();
     let upstream = SocketAddr::new(
         url.host_str().unwrap().parse().unwrap(),
@@ -182,7 +301,13 @@ async fn loopback_proxy(stall_on: fn(u8) -> bool) -> (JoinSet<()>, PgConfig, Arc
         .unwrap();
     let stall = Arc::new(ReplyStall::default());
     let mut proxy = JoinSet::new();
-    proxy.spawn(serve(listener, upstream, stall_on, stall.clone()));
+    proxy.spawn(serve(
+        listener,
+        upstream,
+        stall_on,
+        stall_handshake,
+        stall.clone(),
+    ));
     (proxy, config, stall)
 }
 
@@ -190,6 +315,7 @@ async fn serve(
     listener: TcpListener,
     upstream: SocketAddr,
     stall_on: fn(u8) -> bool,
+    stall_handshake: Option<usize>,
     stall: Arc<ReplyStall>,
 ) {
     let mut tunnels = JoinSet::new();
@@ -197,13 +323,16 @@ async fn serve(
         tokio::select! {
             result = listener.accept() => {
                 let (mut client, _) = result.unwrap();
-                let first = stall.accepted.fetch_add(1, Ordering::Relaxed) == 0;
+                let index = stall.accepted.fetch_add(1, Ordering::Relaxed) + 1;
                 let stall = stall.clone();
                 tunnels.spawn(async move {
+                    if stall_handshake == Some(index) {
+                        return stall_replacement_handshake(client, stall).await;
+                    }
                     let mut server = TcpStream::connect(upstream).await?;
                     client.set_nodelay(true)?;
                     server.set_nodelay(true)?;
-                    if first {
+                    if index == 1 {
                         stall_first_connection(client, server, stall_on, stall).await
                     } else {
                         io::copy_bidirectional(&mut client, &mut server).await?;
@@ -214,6 +343,18 @@ async fn serve(
             _ = tunnels.join_next(), if !tunnels.is_empty() => {}
         }
     }
+}
+
+async fn stall_replacement_handshake(
+    mut client: TcpStream,
+    stall: Arc<ReplyStall>,
+) -> io::Result<()> {
+    // Read the whole startup packet but never reply. The next socket reaches PostgreSQL.
+    forward_packet(&mut client, &mut io::sink()).await?;
+    stall.replacement_started.notify_one();
+    io::copy(&mut client, &mut io::sink()).await?;
+    stall.replacement_closed.notify_one();
+    Ok(())
 }
 
 async fn stall_first_connection(

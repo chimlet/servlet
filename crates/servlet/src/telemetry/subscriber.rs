@@ -47,14 +47,24 @@ fn log_layer<S>(format: LogFormat, sink: Sink) -> Box<dyn Layer<S> + Send + Sync
 where
     S: tracing::Subscriber + for<'a> LookupSpan<'a>,
 {
-    let logs = tracing_subscriber::fmt::layer().with_writer(sink);
     match format {
         LogFormat::Json => {
-            let logs = logs.json();
             #[cfg(feature = "otel")]
-            let logs = logs.event_format(super::TraceJson);
-            logs.boxed()
+            {
+                super::TraceJson::layer(sink).boxed()
+            }
+            #[cfg(not(feature = "otel"))]
+            {
+                tracing_subscriber::fmt::layer()
+                    .json()
+                    .with_writer(sink)
+                    .boxed()
+            }
         }
-        LogFormat::Human { ansi } => logs.compact().with_ansi(ansi).boxed(),
+        LogFormat::Human { ansi } => tracing_subscriber::fmt::layer()
+            .compact()
+            .with_writer(sink)
+            .with_ansi(ansi)
+            .boxed(),
     }
 }

@@ -1,12 +1,17 @@
 //! Deterministic stale-snapshot interleaving of connection polling and timeout.
 use super::{drive, expired, transfer_timeout};
 use crate::{AppConfig, lifecycle::Shared, web::HttpState};
-use axum::{Router, routing::get};
+use axum::{
+    Router,
+    extract::Request,
+    routing::{get, post},
+};
+use http_body_util::BodyExt;
 use std::{sync::Arc, task::Poll, time::Duration};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream, duplex},
-    sync::watch,
-    time::{Instant, advance},
+    sync::{Notify, watch},
+    time::{Instant, advance, timeout},
 };
 
 #[tokio::test(start_paused = true)]
@@ -82,6 +87,81 @@ async fn previous_transfer_deadline_does_not_close_idle_or_partial_headers() {
             "{metrics}"
         );
     }
+}
+
+#[tokio::test(start_paused = true)]
+async fn flushed_response_cannot_shorten_the_next_buffered_response_deadline() {
+    let shared = Shared::new("pipelined-deadlines".into());
+    shared.begin_running();
+    let config = AppConfig {
+        request_timeout: Duration::from_millis(250),
+        body_idle_timeout: Duration::from_secs(10),
+        ..AppConfig::default()
+    };
+    let second_started = Arc::new(Notify::new());
+    let router = Router::new()
+        .route(
+            "/first",
+            post(|request: Request| async move {
+                tokio::spawn(async move {
+                    request.into_body().collect().await.unwrap();
+                });
+                "hello"
+            }),
+        )
+        .route(
+            "/second",
+            get({
+                let second_started = second_started.clone();
+                move || async move {
+                    second_started.notify_one();
+                    "x".repeat(4096)
+                }
+            }),
+        );
+    let state = Arc::new(HttpState::new(router, shared, &config));
+    let (client, server) = duplex(1);
+    let mut client = BufReader::new(client);
+    let connection = tokio::spawn(drive(server, "127.0.0.1:1".parse().unwrap(), state));
+
+    let first_admitted = Instant::now();
+    client
+        .write_all(b"POST /first HTTP/1.1\r\nHost: test\r\nContent-Length: 1\r\n\r\n")
+        .await
+        .unwrap();
+    assert_eq!(client.fill_buf().await.unwrap(), b"H");
+
+    // Hyper can dispatch B once A's request body ends, even though A's
+    // response is still blocked on the one-byte socket.
+    advance(Duration::from_millis(100)).await;
+    let second_admitted = Instant::now();
+    client
+        .write_all(b"xGET /second HTTP/1.1\r\nHost: test\r\n\r\n")
+        .await
+        .unwrap();
+    timeout(Duration::from_millis(1), second_started.notified())
+        .await
+        .expect("second handler must run while the first output is blocked");
+    assert_eq!(Instant::now(), second_admitted);
+
+    // Consume all of A and observe B's status line before stalling the socket
+    // again. At this point only B has outstanding bytes.
+    read_response(&mut client, true).await;
+    assert_eq!(client.fill_buf().await.unwrap(), b"H");
+    assert_eq!(Instant::now(), second_admitted);
+
+    let first_deadline = first_admitted + config.request_timeout;
+    advance(first_deadline - Instant::now() + Duration::from_millis(1)).await;
+    tokio::task::yield_now().await;
+    assert!(
+        !connection.is_finished(),
+        "the first deadline cannot close B"
+    );
+
+    let second_deadline = second_admitted + config.request_timeout;
+    advance(second_deadline - Instant::now()).await;
+    connection.await.unwrap().unwrap();
+    assert_eq!(Instant::now(), second_deadline);
 }
 
 async fn read_response(client: &mut BufReader<DuplexStream>, expect_body: bool) {
