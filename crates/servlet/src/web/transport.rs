@@ -1,5 +1,7 @@
 //! Socket write-idle enforcement even when Hyper stops polling a response body.
 
+use axum::body::{Body, Bytes};
+use http_body::{Body as HttpBody, Frame, SizeHint};
 use std::{
     future::Future,
     io,
@@ -9,36 +11,119 @@ use std::{
 };
 use tokio::{
     io::{AsyncRead, AsyncWrite, ReadBuf},
+    sync::watch,
     time::{Instant, Sleep, sleep},
 };
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct TransferState {
+    producing: Option<Instant>,
+    // Earliest deadline of completed bodies whose bytes may still be buffered.
+    buffered: Option<Instant>,
+}
+
+impl TransferState {
+    pub(super) fn deadline(self) -> Option<Instant> {
+        self.producing.into_iter().chain(self.buffered).min()
+    }
+
+    pub(super) fn has_buffered_deadline(self, deadline: Instant) -> bool {
+        self.buffered == Some(deadline)
+    }
+}
+
+pub(super) struct TransferBody {
+    inner: Body,
+    transfer: watch::Sender<TransferState>,
+}
+
+impl TransferBody {
+    pub(super) fn new(
+        inner: Body,
+        deadline: Instant,
+        transfer: watch::Sender<TransferState>,
+    ) -> Self {
+        transfer.send_modify(|state| {
+            debug_assert!(state.producing.is_none());
+            state.producing = Some(deadline);
+        });
+        Self { inner, transfer }
+    }
+}
+
+impl HttpBody for TransferBody {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Self::Error>>> {
+        Pin::new(&mut self.inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+impl Drop for TransferBody {
+    fn drop(&mut self) {
+        // Hyper no longer needs the body, even if the response forbids a body.
+        // Its headers and frames can still be buffered until the next flush.
+        self.transfer.send_modify(|state| {
+            state.buffered = state.deadline();
+            state.producing = None;
+        });
+    }
+}
 
 pub(super) struct Transport<T> {
     inner: T,
     outcome: crate::telemetry::OutcomeSlot,
+    transfer: watch::Sender<TransferState>,
     timeout: Duration,
     blocked: bool,
     timer: Pin<Box<Sleep>>,
 }
 impl<T> Transport<T> {
-    pub(super) fn new(inner: T, timeout: Duration, outcome: crate::telemetry::OutcomeSlot) -> Self {
+    pub(super) fn new(
+        inner: T,
+        timeout: Duration,
+        outcome: crate::telemetry::OutcomeSlot,
+        transfer: watch::Sender<TransferState>,
+    ) -> Self {
         Self {
             inner,
             outcome,
+            transfer,
             timeout,
             blocked: false,
             timer: Box::pin(sleep(timeout)),
         }
     }
-    fn record_error<R>(&self, result: &Poll<io::Result<R>>) {
-        if let Poll::Ready(Err(error)) = result {
-            if error.kind() == io::ErrorKind::TimedOut {
-                crate::telemetry::mark_current(&self.outcome, crate::telemetry::Outcome::TimedOut);
-            } else {
-                crate::telemetry::fail_current(
-                    &self.outcome,
-                    crate::telemetry::ExchangeFailure::Transport,
-                );
-            }
+    fn record_error(&self, error: &io::Error) {
+        if error.kind() == io::ErrorKind::TimedOut {
+            crate::telemetry::mark_current(&self.outcome, crate::telemetry::Outcome::TimedOut);
+        } else {
+            crate::telemetry::fail_current(
+                &self.outcome,
+                crate::telemetry::ExchangeFailure::Transport,
+            );
+        }
+    }
+
+    fn record_write_error<R>(&self, result: &Poll<io::Result<R>>) {
+        // Buffered bytes can belong to a previous exchange whose outcome has
+        // already been recorded. Don't attribute their failure to a later one.
+        if let Poll::Ready(Err(error)) = result
+            && self.transfer.borrow().buffered.is_none()
+        {
+            self.record_error(error);
         }
     }
     fn observe<R>(
@@ -46,9 +131,9 @@ impl<T> Transport<T> {
         cx: &mut Context<'_>,
         result: Poll<io::Result<R>>,
     ) -> Poll<io::Result<R>> {
-        self.record_error(&result);
         if result.is_ready() {
             self.blocked = false;
+            self.record_write_error(&result);
             return result;
         }
         if !self.blocked {
@@ -56,11 +141,12 @@ impl<T> Transport<T> {
             self.timer.as_mut().reset(Instant::now() + self.timeout);
         }
         if self.timer.as_mut().poll(cx).is_ready() {
-            crate::telemetry::mark_current(&self.outcome, crate::telemetry::Outcome::TimedOut);
-            Poll::Ready(Err(io::Error::new(
+            let result = Poll::Ready(Err(io::Error::new(
                 io::ErrorKind::TimedOut,
                 "socket write idle timeout",
-            )))
+            )));
+            self.record_write_error(&result);
+            result
         } else {
             Poll::Pending
         }
@@ -73,7 +159,9 @@ impl<T: AsyncRead + Unpin> AsyncRead for Transport<T> {
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
         let result = Pin::new(&mut self.inner).poll_read(cx, buf);
-        self.record_error(&result);
+        if let Poll::Ready(Err(error)) = &result {
+            self.record_error(error);
+        }
         result
     }
 }
@@ -88,6 +176,10 @@ impl<T: AsyncWrite + Unpin> AsyncWrite for Transport<T> {
     }
     fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         let result = Pin::new(&mut self.inner).poll_flush(cx);
+        if matches!(result, Poll::Ready(Ok(()))) {
+            self.transfer
+                .send_if_modified(|state| state.buffered.take().is_some());
+        }
         self.observe(cx, result)
     }
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {

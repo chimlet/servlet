@@ -1,6 +1,10 @@
 //! Owned connection driving with deadlines independent of socket progress.
 
-use super::{HttpState, exchange::TransferDeadline, transport::Transport};
+use super::{
+    HttpState,
+    exchange::TransferDeadline,
+    transport::{TransferBody, TransferState, Transport},
+};
 use crate::task;
 use hyper::{server::conn::http1, service::service_fn};
 use hyper_util::rt::{TokioIo, TokioTimer};
@@ -30,7 +34,8 @@ where
     let outcome = crate::telemetry::OutcomeSlot::default();
     let current_outcome = outcome.clone();
     let transport_outcome = outcome.clone();
-    let (transfer, mut deadlines) = watch::channel(None);
+    let (transfer, mut deadlines) = watch::channel(TransferState::default());
+    let transport = Transport::new(stream, idle, transport_outcome, transfer.clone());
     let service = service_fn(move |mut request: hyper::Request<hyper::body::Incoming>| {
         request
             .extensions_mut()
@@ -39,13 +44,15 @@ where
         let transfer = transfer.clone();
         let outcome = outcome.clone();
         async move {
-            transfer.send_replace(None);
             *outcome.lock().unwrap_or_else(|e| e.into_inner()) = None;
-            let response = state.exchange(request, &transfer, &outcome).await?;
-            if let Some(deadline) = response.extensions().get::<TransferDeadline>() {
-                transfer.send_replace(Some(deadline.0));
-            }
-            Ok::<_, std::convert::Infallible>(response)
+            let response = state.exchange(request, &outcome).await?;
+            let deadline = response
+                .extensions()
+                .get::<TransferDeadline>()
+                .map_or_else(|| Instant::now() + idle, |deadline| deadline.0);
+            Ok::<_, std::convert::Infallible>(
+                response.map(|body| TransferBody::new(body, deadline, transfer)),
+            )
         }
     });
     let mut builder = http1::Builder::new();
@@ -54,13 +61,10 @@ where
         .header_read_timeout(header_timeout)
         .max_headers(64)
         .max_buf_size(16 * 1024);
-    let mut connection = Box::pin(builder.serve_connection(
-        TokioIo::new(Transport::new(stream, idle, transport_outcome)),
-        service,
-    ));
+    let mut connection = Box::pin(builder.serve_connection(TokioIo::new(transport), service));
     let mut draining = false;
     loop {
-        let deadline = *deadlines.borrow_and_update();
+        let deadline = deadlines.borrow_and_update().deadline();
         tokio::select! {
             result = &mut connection => {
                 if result.is_err() { shared.metrics.transport_failure(); }
@@ -72,10 +76,13 @@ where
             }
             _ = deadlines.changed() => {}
             () = transfer_timeout(deadline) => {
-                // Polling the connection may have started another exchange after
-                // the snapshot. Never enforce the previous exchange's timer.
-                if expired(&deadlines) {
-                    crate::telemetry::mark_current(&current_outcome, crate::telemetry::Outcome::TimedOut);
+                // Polling Hyper may have flushed the response or started another
+                // one since the snapshot. Recheck the deadline before closing.
+                let current = *deadlines.borrow();
+                if let Some(deadline) = expired(current.deadline()) {
+                    if !current.has_buffered_deadline(deadline) {
+                        crate::telemetry::mark_current(&current_outcome, crate::telemetry::Outcome::TimedOut);
+                    }
                     shared.metrics.transport_failure();
                     break;
                 }
@@ -91,10 +98,8 @@ async fn transfer_timeout(deadline: Option<Instant>) {
     }
 }
 
-fn expired(deadlines: &watch::Receiver<Option<Instant>>) -> bool {
-    deadlines
-        .borrow()
-        .is_some_and(|current| current <= Instant::now())
+fn expired(deadline: Option<Instant>) -> Option<Instant> {
+    deadline.filter(|current| *current <= Instant::now())
 }
 
 #[cfg(test)]

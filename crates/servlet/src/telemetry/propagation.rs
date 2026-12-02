@@ -7,18 +7,38 @@ use opentelemetry::{
     trace::{SpanContext, TraceContextExt},
 };
 use opentelemetry_sdk::propagation::TraceContextPropagator;
-use tracing_opentelemetry::OpenTelemetrySpanExt;
+use tracing::{Dispatch, span::Id};
+use tracing_opentelemetry::get_otel_context;
+use tracing_subscriber::{Registry, registry::LookupSpan};
 
 const MAX_CONTEXT_BYTES: usize = 512;
 
-/// Current native OpenTelemetry span context, when a host or Servlet trace layer exists.
+/// Native OpenTelemetry context of the current span or its nearest traced ancestor.
 /// Trace identity is diagnostic data, never authenticated application identity.
 pub fn current_trace_context() -> Option<SpanContext> {
-    let context = tracing::Span::current().context();
-    let span = context.span();
-    span.span_context()
-        .is_valid()
-        .then(|| span.span_context().clone())
+    current_context().map(|context| context.span().span_context().clone())
+}
+
+fn current_context() -> Option<Context> {
+    tracing::Span::current()
+        .with_subscriber(|(id, dispatch)| span_context(id, dispatch))
+        .flatten()
+}
+
+pub(super) fn span_context(id: &Id, dispatch: &Dispatch) -> Option<Context> {
+    let native = |id: &Id| {
+        get_otel_context(id, dispatch).filter(|context| context.span().span_context().is_valid())
+    };
+    native(id).or_else(|| {
+        // Walk recorded parents so an explicit root stays isolated from the
+        // ambient OpenTelemetry context of a different entered span.
+        let registry = dispatch.downcast_ref::<Registry>()?;
+        registry
+            .span(id)?
+            .scope()
+            .skip(1)
+            .find_map(|parent| native(&parent.id()))
+    })
 }
 
 /// Explicitly propagate the entered span to an approved outbound destination.
@@ -30,10 +50,9 @@ pub fn inject_trace_context(headers: &mut HeaderMap) -> bool {
     headers.remove("traceparent");
     headers.remove("tracestate");
     headers.remove("baggage");
-    let context = tracing::Span::current().context();
-    if !context.span().span_context().is_valid() {
+    let Some(context) = current_context() else {
         return false;
-    }
+    };
     TraceContextPropagator::new().inject_context(&context, &mut HeadersOut(headers));
     true
 }

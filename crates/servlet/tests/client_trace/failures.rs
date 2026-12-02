@@ -1,8 +1,9 @@
 //! Actual failed transports, stalled bodies, and error responses export error status.
 use super::support::{attribute, config};
+use crate::loopback_client;
 use servlet::{
     App,
-    client::{ClientConfig, ClientError, ClientLimits},
+    client::{ClientError, ClientLimits},
     ecosystem::{
         opentelemetry::trace::Status,
         opentelemetry_sdk::trace::{SdkTracerProvider, SpanData},
@@ -56,7 +57,7 @@ pub(crate) async fn exercise(provider: &SdkTracerProvider, exported: &Arc<Mutex<
                     ..ClientLimits::default()
                 };
                 let client =
-                    ctx.http_client(name, ClientConfig::new(&origin)?.with_limits(limits)?)?;
+                    ctx.http_client(name, loopback_client::config(&origin)?.with_limits(limits)?)?;
                 let _ = send.send(client);
                 Ok(())
             })

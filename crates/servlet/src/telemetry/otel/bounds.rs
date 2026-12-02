@@ -1,38 +1,57 @@
 //! Bound data before it enters the SDK's recording span and completed-span queue.
 use super::config::TraceLimits;
 use opentelemetry::{Array, KeyValue, Value, trace::Status};
-use std::borrow::Cow;
+use std::{borrow::Cow, mem::size_of};
 
-pub(super) fn text(value: impl Into<Cow<'static, str>>, bytes: usize) -> Cow<'static, str> {
-    let value = value.into();
-    if value.len() <= bytes {
-        return value;
-    }
-    let mut end = bytes;
+fn prefix(value: &str, bytes: usize) -> &str {
+    let mut end = value.len().min(bytes);
     while !value.is_char_boundary(end) {
         end -= 1;
     }
-    value[..end].to_owned().into()
+    &value[..end]
 }
-pub(super) fn attribute(mut kv: KeyValue, limits: &TraceLimits) -> KeyValue {
-    kv.key = text(kv.key.as_str().to_owned(), 128).into_owned().into();
+
+pub(super) fn text(value: impl Into<Cow<'static, str>>, bytes: usize) -> Cow<'static, str> {
+    match value.into() {
+        Cow::Borrowed(value) => Cow::Borrowed(prefix(value, bytes)),
+        Cow::Owned(value) if value.capacity() <= bytes => Cow::Owned(value),
+        Cow::Owned(value) => Cow::Owned(prefix(&value, bytes).to_owned()),
+    }
+}
+
+pub(super) fn collection<T>(values: &mut Vec<T>, max: usize) {
+    if values.capacity() > max {
+        values.truncate(max);
+        // Move the retained prefix into a fresh allocation. Collecting an owned
+        // vector iterator can reuse the original buffer even after truncation.
+        let mut bounded = Vec::with_capacity(values.len());
+        bounded.append(values);
+        *values = bounded;
+    }
+}
+
+pub(super) fn attribute(kv: &mut KeyValue, limits: &TraceLimits) {
+    if kv.key.as_str().len() > 128 {
+        kv.key = prefix(kv.key.as_str(), 128).to_owned().into();
+    }
     match &mut kv.value {
-        Value::String(v) => {
-            *v = text(v.as_str().to_owned(), limits.value_bytes)
-                .into_owned()
-                .into()
+        Value::String(value) => {
+            if value.as_str().len() > limits.value_bytes {
+                *value = prefix(value.as_str(), limits.value_bytes).to_owned().into();
+            }
         }
         Value::Array(array) => match array {
-            Array::Bool(v) => v.truncate(limits.value_bytes),
-            Array::I64(v) => v.truncate(limits.value_bytes / 8),
-            Array::F64(v) => v.truncate(limits.value_bytes / 8),
-            Array::String(v) => {
-                v.truncate(16);
+            Array::Bool(values) => collection(values, limits.value_bytes),
+            Array::I64(values) => collection(values, limits.value_bytes / size_of::<i64>()),
+            Array::F64(values) => collection(values, limits.value_bytes / size_of::<f64>()),
+            Array::String(values) => {
+                collection(values, 16);
                 let mut remaining = limits.value_bytes;
-                for value in v {
-                    let bounded = text(value.as_str().to_owned(), remaining).into_owned();
-                    remaining -= bounded.len();
-                    *value = bounded.into();
+                for value in values {
+                    if value.as_str().len() > remaining {
+                        *value = prefix(value.as_str(), remaining).to_owned().into();
+                    }
+                    remaining -= value.as_str().len();
                 }
             }
             _ => *array = Array::String(Vec::new()),
@@ -40,15 +59,15 @@ pub(super) fn attribute(mut kv: KeyValue, limits: &TraceLimits) -> KeyValue {
         Value::Bool(_) | Value::I64(_) | Value::F64(_) => {}
         _ => kv.value = Value::String("[unsupported]".into()),
     }
-    kv
 }
-pub(super) fn attributes(values: Vec<KeyValue>, max: u32, limits: &TraceLimits) -> Vec<KeyValue> {
-    values
-        .into_iter()
-        .take(max as usize)
-        .map(|kv| attribute(kv, limits))
-        .collect()
+
+pub(super) fn attributes(values: &mut Vec<KeyValue>, max: u32, limits: &TraceLimits) {
+    collection(values, max as usize);
+    for kv in values {
+        attribute(kv, limits);
+    }
 }
+
 pub(super) fn status(value: Status, limits: &TraceLimits) -> Status {
     match value {
         Status::Error { description } => Status::error(text(description, limits.value_bytes)),

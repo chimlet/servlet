@@ -1,7 +1,8 @@
 //! Real body ownership, byte limits, and total versus idle cutoffs.
 use super::support::*;
+use crate::loopback_client;
 use servlet::{
-    client::{ClientConfig, ClientError, ClientLimits},
+    client::{ClientError, ClientLimits},
     ecosystem::tokio,
     io::AsyncWriteExt,
     time::{Instant, sleep},
@@ -21,7 +22,7 @@ async fn capacity_is_held_after_headers_and_released_at_eof_or_drop() {
         ..Default::default()
     };
     let (running, client) = start(
-        ClientConfig::new(&server.origin())
+        loopback_client::config(&server.origin())
             .unwrap()
             .with_limits(limits)
             .unwrap(),
@@ -70,7 +71,7 @@ async fn cumulative_chunk_limit_releases_capacity_and_request_size_is_checked_be
         ..Default::default()
     };
     let (running, client) = start(
-        ClientConfig::new(&server.origin())
+        loopback_client::config(&server.origin())
             .unwrap()
             .with_limits(limits)
             .unwrap(),
@@ -104,7 +105,7 @@ async fn blackholed_headers_respect_inherited_deadline() {
         sleep(Duration::from_millis(250)).await;
     })
     .await;
-    let (running, client) = start(ClientConfig::new(&server.origin()).unwrap()).await;
+    let (running, client) = start(loopback_client::config(&server.origin()).unwrap()).await;
     let began = Instant::now();
     let error = client
         .get("/")
@@ -135,7 +136,7 @@ async fn read_idle_deadline_applies_to_stalled_body_and_caller_pause() {
             ..Default::default()
         };
         let (running, client) = start(
-            ClientConfig::new(&server.origin())
+            loopback_client::config(&server.origin())
                 .unwrap()
                 .with_limits(limits)
                 .unwrap(),
@@ -180,7 +181,7 @@ async fn slow_drip_cannot_renew_the_total_deadline() {
         ..Default::default()
     };
     let (running, client) = start(
-        ClientConfig::new(&server.origin())
+        loopback_client::config(&server.origin())
             .unwrap()
             .with_limits(limits)
             .unwrap(),
@@ -211,7 +212,7 @@ async fn head_metadata_length_is_not_counted_as_received_body_bytes() {
             .unwrap();
     })
     .await;
-    let (running, client) = start(ClientConfig::new(&server.origin()).unwrap()).await;
+    let (running, client) = start(loopback_client::config(&server.origin()).unwrap()).await;
     let response = client
         .request(servlet::client::native::Method::HEAD, "/")
         .unwrap()

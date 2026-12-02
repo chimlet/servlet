@@ -14,7 +14,7 @@ use axum::{
 use http_body_util::Limited;
 use std::{convert::Infallible, sync::Arc, time::Duration};
 use tokio::{
-    sync::{OwnedSemaphorePermit, Semaphore, watch},
+    sync::{OwnedSemaphorePermit, Semaphore},
     time::{Instant, timeout_at},
 };
 use tower::ServiceExt;
@@ -66,7 +66,6 @@ impl HttpState {
     pub(crate) async fn exchange(
         &self,
         mut request: Request<hyper::body::Incoming>,
-        transfer: &watch::Sender<Option<Instant>>,
         outcome: &OutcomeSlot,
     ) -> Result<Response<Body>, Infallible> {
         let id = match super::context::request_id() {
@@ -104,10 +103,6 @@ impl HttpState {
             REQUEST_ID_HEADER,
             header::HeaderValue::from_str(&id.0).expect("canonical ZLID is valid header text"),
         );
-        // The connection driver observes this independently of body polling.
-        if transfer.borrow().is_none() {
-            transfer.send_replace(Some(Instant::now() + self.idle));
-        }
         #[cfg(feature = "otel")]
         {
             use tracing_opentelemetry::OpenTelemetrySpanExt;

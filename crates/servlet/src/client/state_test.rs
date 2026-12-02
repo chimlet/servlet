@@ -17,9 +17,13 @@ fn inner() -> Arc<Inner> {
         .unwrap()
         .with_limits(limits)
         .unwrap();
+    let transport = reqwest::Client::builder()
+        .tls_certs_only([])
+        .build()
+        .unwrap();
     Inner::new(
-        config.clone(),
-        config.build().unwrap(),
+        config,
+        transport,
         "test".into(),
         crate::client::metrics::Measurements::new("test").unwrap(),
     )

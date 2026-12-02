@@ -22,28 +22,20 @@ impl Tracer for BoundedTracer {
     fn build_with_context(&self, mut builder: SpanBuilder, parent: &Context) -> Self::Span {
         let limits = &self.limits;
         builder.name = bounds::text(builder.name, limits.value_bytes);
-        builder.attributes = builder
-            .attributes
-            .map(|v| bounds::attributes(v, limits.attributes, limits));
+        if let Some(attributes) = &mut builder.attributes {
+            bounds::attributes(attributes, limits.attributes, limits);
+        }
         if let Some(events) = &mut builder.events {
-            events.truncate(limits.events as usize);
+            bounds::collection(events, limits.events as usize);
             for event in events {
                 event.name = bounds::text(std::mem::take(&mut event.name), limits.value_bytes);
-                event.attributes = bounds::attributes(
-                    std::mem::take(&mut event.attributes),
-                    limits.nested_attributes,
-                    limits,
-                );
+                bounds::attributes(&mut event.attributes, limits.nested_attributes, limits);
             }
         }
         if let Some(links) = &mut builder.links {
-            links.truncate(limits.links as usize);
+            bounds::collection(links, limits.links as usize);
             for link in links {
-                link.attributes = bounds::attributes(
-                    std::mem::take(&mut link.attributes),
-                    limits.nested_attributes,
-                    limits,
-                );
+                bounds::attributes(&mut link.attributes, limits.nested_attributes, limits);
             }
         }
         BoundedSpan {
@@ -59,9 +51,9 @@ impl Span for BoundedSpan {
     fn is_recording(&self) -> bool {
         self.inner.is_recording()
     }
-    fn set_attribute(&mut self, kv: KeyValue) {
-        self.inner
-            .set_attribute(bounds::attribute(kv, &self.limits));
+    fn set_attribute(&mut self, mut kv: KeyValue) {
+        bounds::attribute(&mut kv, &self.limits);
+        self.inner.set_attribute(kv);
     }
     fn set_status(&mut self, status: Status) {
         self.inner.set_status(bounds::status(status, &self.limits));
@@ -74,19 +66,18 @@ impl Span for BoundedSpan {
         &mut self,
         name: T,
         time: SystemTime,
-        attrs: Vec<KeyValue>,
+        mut attrs: Vec<KeyValue>,
     ) {
+        bounds::attributes(&mut attrs, self.limits.nested_attributes, &self.limits);
         self.inner.add_event_with_timestamp(
             bounds::text(name, self.limits.value_bytes),
             time,
-            bounds::attributes(attrs, self.limits.nested_attributes, &self.limits),
+            attrs,
         );
     }
-    fn add_link(&mut self, context: SpanContext, attrs: Vec<KeyValue>) {
-        self.inner.add_link(
-            context,
-            bounds::attributes(attrs, self.limits.nested_attributes, &self.limits),
-        );
+    fn add_link(&mut self, context: SpanContext, mut attrs: Vec<KeyValue>) {
+        bounds::attributes(&mut attrs, self.limits.nested_attributes, &self.limits);
+        self.inner.add_link(context, attrs);
     }
     fn end_with_timestamp(&mut self, time: SystemTime) {
         self.inner.end_with_timestamp(time);

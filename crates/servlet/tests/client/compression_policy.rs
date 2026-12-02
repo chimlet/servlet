@@ -3,8 +3,9 @@ use super::{
     compression::{SMALL, gzip_reply},
     support::{deadline, request, server, start, stop},
 };
+use crate::loopback_client;
 use servlet::{
-    client::{ClientConfig, ClientError, ClientLimits, native::Method},
+    client::{ClientError, ClientLimits, native::Method},
     ecosystem::tokio,
     io::AsyncWriteExt,
 };
@@ -23,7 +24,7 @@ async fn encoded_input_is_bounded_separately_from_decoded_output() {
         ..Default::default()
     };
     let (running, client) = start(
-        ClientConfig::new(&server.origin())
+        loopback_client::config(&server.origin())
             .unwrap()
             .with_gzip(true)
             .with_limits(limits)
@@ -54,8 +55,12 @@ async fn head_and_not_modified_describe_gzip_without_decoding_an_absent_body() {
         let status = if request.starts_with("HEAD") { "200 OK" } else { "304 Not Modified" };
         socket.write_all(format!("HTTP/1.1 {status}\r\nContent-Encoding: gzip\r\nContent-Length: 99999999\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
     }).await;
-    let (running, client) =
-        start(ClientConfig::new(&server.origin()).unwrap().with_gzip(true)).await;
+    let (running, client) = start(
+        loopback_client::config(&server.origin())
+            .unwrap()
+            .with_gzip(true),
+    )
+    .await;
     for method in [Method::HEAD, Method::GET] {
         let response = client
             .request(method, "/")
@@ -76,8 +81,12 @@ async fn stacked_or_unsupported_encoding_is_not_silently_delivered_as_decoded_by
             let _ = request(&mut socket).await;
             socket.write_all(format!("HTTP/1.1 200 OK\r\nContent-Encoding: {value}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n").as_bytes()).await.unwrap();
         }).await;
-        let (running, client) =
-            start(ClientConfig::new(&server.origin()).unwrap().with_gzip(true)).await;
+        let (running, client) = start(
+            loopback_client::config(&server.origin())
+                .unwrap()
+                .with_gzip(true),
+        )
+        .await;
         assert_eq!(
             client
                 .get("/")
@@ -107,8 +116,12 @@ async fn complete_members_are_all_delivered_and_a_corrupt_trailer_is_rejected() 
             gzip_reply(&mut socket, &bytes).await;
         })
         .await;
-        let (running, client) =
-            start(ClientConfig::new(&server.origin()).unwrap().with_gzip(true)).await;
+        let (running, client) = start(
+            loopback_client::config(&server.origin())
+                .unwrap()
+                .with_gzip(true),
+        )
+        .await;
         let result = client
             .get("/")
             .unwrap()

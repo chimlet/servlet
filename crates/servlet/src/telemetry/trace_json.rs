@@ -1,6 +1,6 @@
 //! Correlate the native JSON formatter without allocating another event buffer.
 
-use opentelemetry::trace::SpanContext;
+use opentelemetry::trace::{SpanContext, TraceContextExt};
 use std::fmt::{self, Write};
 use tracing::{Event, Subscriber};
 use tracing_subscriber::{
@@ -53,27 +53,16 @@ where
         return super::current_trace_context();
     }
     let parent = event.parent()?;
-    ctx.span(parent)?;
-    // An explicit event parent need not be the currently entered span. Enter it
-    // only while obtaining its native context, then restore the original scope.
+    // Look up ancestry without entering the event's explicit parent.
     tracing::dispatcher::get_default(|dispatch| {
-        dispatch.enter(parent);
-        let _scope = ParentScope {
-            dispatch,
-            id: parent,
-        };
-        super::current_trace_context()
+        if let Some(registry) = dispatch.downcast_ref::<tracing_subscriber::Registry>() {
+            registry.span(parent)?;
+        } else {
+            ctx.span(parent)?;
+        }
+        super::propagation::span_context(parent, dispatch)
+            .map(|context| context.span().span_context().clone())
     })
-}
-
-struct ParentScope<'a> {
-    dispatch: &'a tracing::Dispatch,
-    id: &'a tracing::span::Id,
-}
-impl Drop for ParentScope<'_> {
-    fn drop(&mut self) {
-        self.dispatch.exit(self.id);
-    }
 }
 
 struct JsonTail<'a> {

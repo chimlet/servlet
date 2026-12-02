@@ -50,7 +50,9 @@ async fn socket_failure_and_write_idle_timeout_reach_the_retained_server_span() 
             if disconnect {
                 peer.take();
             }
-            let mut transport = Transport::new(socket, Duration::from_secs(1), slot.clone());
+            let (transfer, _) = tokio::sync::watch::channel(Default::default());
+            let mut transport =
+                Transport::new(socket, Duration::from_secs(1), slot.clone(), transfer);
             let error = transport.write_all(&[1, 2]).await.unwrap_err();
             assert_eq!(
                 error.kind(),

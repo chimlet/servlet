@@ -1,5 +1,7 @@
 //! Real ancestry, explicit destination approval, and span lifetime through body EOF/drop.
 #![cfg(all(feature = "client", feature = "otel"))]
+#[path = "support/loopback_client.rs"]
+mod loopback_client;
 mod client_trace {
     pub(super) mod failures;
     pub(super) mod response_drop;
@@ -12,7 +14,7 @@ mod trace_logs;
 use client_trace::support::{attribute, config, request};
 use servlet::{
     App, Instrument,
-    client::{Client, ClientConfig},
+    client::Client,
     ecosystem::{
         opentelemetry::trace::{SpanKind, Status, TracerProvider},
         tokio,
@@ -72,13 +74,15 @@ async fn managed_clients_preserve_ancestry_and_end_spans_only_when_bodies_finish
             |State(client): State<Client>, deadline: RequestDeadline| lookup(client, deadline),
         )
         .setup(move |mut ctx| async move {
-            let approved = ClientConfig::new(&origin)?
+            let approved = loopback_client::config(&origin)?
                 .with_trace_context(true)
                 .with_header("authorization", "Bearer private-credential")?;
             let catalog = ctx.http_client("catalog", approved)?;
-            let plain = ctx.http_client("plain", ClientConfig::new(&origin)?)?;
-            let body =
-                ctx.http_client("body", ClientConfig::new(&origin)?.with_trace_context(true))?;
+            let plain = ctx.http_client("plain", loopback_client::config(&origin)?)?;
+            let body = ctx.http_client(
+                "body",
+                loopback_client::config(&origin)?.with_trace_context(true),
+            )?;
             let _ = send.send((plain, body));
             Ok(catalog)
         })

@@ -33,16 +33,26 @@ use trace_logs::Logs;
 async fn real_services_preserve_remote_ancestry_without_baggage_and_correlate_json() {
     let (provider, spans) = capture_spans();
     let logs = Logs::default();
-    use servlet::ecosystem::tracing_subscriber::{self, layer::SubscriberExt};
+    use servlet::ecosystem::tracing_subscriber::{
+        self, Layer,
+        filter::{LevelFilter, Targets},
+        layer::SubscriberExt,
+    };
+    let trace_filter = Targets::new()
+        .with_default(LevelFilter::INFO)
+        .with_target("servlet_fixture::log_only", LevelFilter::OFF);
     let subscriber = tracing_subscriber::registry()
-        .with(
-            servlet::ecosystem::tracing_opentelemetry::layer().with_tracer(provider.tracer("test")),
-        )
         .with(
             tracing_subscriber::fmt::layer()
                 .json()
                 .event_format(telemetry::TraceJson)
-                .with_writer(logs.clone()),
+                .with_writer(logs.clone())
+                .with_filter(LevelFilter::DEBUG),
+        )
+        .with(
+            servlet::ecosystem::tracing_opentelemetry::layer()
+                .with_tracer(provider.tracer("test"))
+                .with_filter(trace_filter),
         );
     servlet::ecosystem::tracing::subscriber::set_global_default(subscriber).unwrap();
     correlation::exercise();

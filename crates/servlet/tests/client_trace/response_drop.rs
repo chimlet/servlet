@@ -1,8 +1,8 @@
 //! Received HTTP errors survive unread-body cancellation without changing ownership.
 use super::support::{attribute, config};
+use crate::loopback_client;
 use servlet::{
     App,
-    client::ClientConfig,
     ecosystem::{
         opentelemetry::{Value, trace::Status},
         opentelemetry_sdk::trace::{SdkTracerProvider, SpanData},
@@ -62,7 +62,7 @@ pub(crate) async fn exercise(provider: &SdkTracerProvider, exported: &Arc<Mutex<
             .config(config())
             .metrics(metrics.clone())
             .setup(move |mut ctx| async move {
-                let client = ctx.http_client(name, ClientConfig::new(&origin)?)?;
+                let client = ctx.http_client(name, loopback_client::config(&origin)?)?;
                 let _ = send.send(client);
                 Ok(())
             })

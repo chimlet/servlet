@@ -1,7 +1,8 @@
 //! Real gzip responses retain decoded byte, capacity, and deadline bounds.
 use super::support::{deadline, request, server, start, stop};
+use crate::loopback_client;
 use servlet::{
-    client::{ClientConfig, ClientError, ClientLimits},
+    client::{ClientError, ClientLimits},
     ecosystem::tokio,
     io::AsyncWriteExt,
     sync::Notify,
@@ -35,7 +36,7 @@ async fn gzip_is_disabled_by_default_and_explicit_negotiation_preserves_metadata
         })
         .await;
         let (running, client) = start(
-            ClientConfig::new(&server.origin())
+            loopback_client::config(&server.origin())
                 .unwrap()
                 .with_gzip(enabled),
         )
@@ -70,7 +71,7 @@ async fn compressed_small_wire_body_is_limited_after_decoding_in_both_consumptio
             ..Default::default()
         };
         let (running, client) = start(
-            ClientConfig::new(&server.origin())
+            loopback_client::config(&server.origin())
                 .unwrap()
                 .with_gzip(true)
                 .with_limits(limits)
@@ -112,7 +113,7 @@ async fn concatenated_gzip_members_share_one_decoded_byte_allowance() {
         ..Default::default()
     };
     let (running, client) = start(
-        ClientConfig::new(&server.origin())
+        loopback_client::config(&server.origin())
             .unwrap()
             .with_gzip(true)
             .with_limits(limits)
@@ -147,7 +148,7 @@ async fn corrupt_gzip_is_a_redacted_transport_failure_and_releases_capacity() {
         ..Default::default()
     };
     let (running, client) = start(
-        ClientConfig::new(&server.origin())
+        loopback_client::config(&server.origin())
             .unwrap()
             .with_gzip(true)
             .with_limits(limits)
@@ -184,8 +185,12 @@ async fn stalled_compressed_body_still_obeys_the_inherited_deadline() {
         }
     })
     .await;
-    let (running, client) =
-        start(ClientConfig::new(&server.origin()).unwrap().with_gzip(true)).await;
+    let (running, client) = start(
+        loopback_client::config(&server.origin())
+            .unwrap()
+            .with_gzip(true),
+    )
+    .await;
     let response = client
         .get("/")
         .unwrap()

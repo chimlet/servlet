@@ -17,8 +17,11 @@ impl PgOperation {
     ///
     /// Timeout, cancellation, and panic close the checked-out connection rather than
     /// recycling it. Native SQLx owns that asynchronous close and retains the pool
-    /// permit until it completes. Server work may continue until disconnect or the
-    /// configured session timeout; a client timeout does not prove a write failed
+    /// permit until it completes. A completed callback returns its result while
+    /// the connection recycles in the background, within the pool acquisition
+    /// allowance. Pool closure or expiry discards a connection still recycling.
+    /// Server work may continue until disconnect or the configured session timeout.
+    /// A client timeout does not prove a write failed
     /// to commit. Awaited native errors are available through `PgOperationError`.
     /// Synchronous blocking work cannot be preempted by this cooperative deadline.
     pub async fn run<T, F>(&self, deadline: Instant, operation: F) -> Result<T, PgOperationError>
@@ -44,16 +47,19 @@ impl PgOperation {
                 observed.finish(3);
                 return Err(PgOperationError::Deadline);
             }
-            let acquired = timeout_at(deadline, self.pool.acquire()).await;
+            let acquired = timeout_at(deadline, async {
+                self.pool.acquire().await.map(Lease::new)
+            })
+            .await;
             if Instant::now() >= deadline || acquired.is_err() {
                 observed.acquired(2);
                 observed.finish(3);
                 return Err(PgOperationError::Deadline);
             }
-            let connection = match acquired.expect("timeout handled above") {
-                Ok(connection) => {
+            let mut lease = match acquired.expect("timeout handled above") {
+                Ok(lease) => {
                     observed.acquired(0);
-                    connection
+                    lease
                 }
                 Err(error) => {
                     observed.acquired(1);
@@ -61,13 +67,12 @@ impl PgOperation {
                     return Err(PgOperationError::Acquire(error));
                 }
             };
-            let mut lease = Lease::new(connection);
             let result = timeout_at(deadline, operation(lease.connection())).await;
             if Instant::now() >= deadline || result.is_err() {
                 observed.finish(3);
                 return Err(PgOperationError::Deadline);
             }
-            lease.mark_reusable();
+            lease.recycle(&self.pool);
             match result.expect("timeout handled above") {
                 Ok(value) => {
                     observed.finish(0);

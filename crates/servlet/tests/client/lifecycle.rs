@@ -1,8 +1,9 @@
 //! Resource lifetime through worker drain, application cleanup, rollback and timeout.
 use super::support::*;
+use crate::loopback_client;
 use servlet::{
     App, FailureKind,
-    client::{Client, ClientConfig, ClientError},
+    client::{Client, ClientError},
     ecosystem::tokio,
     sync::oneshot,
     time::{Instant, timeout},
@@ -19,7 +20,7 @@ async fn worker_drain_and_application_cleanup_can_still_send_requests() {
         reply(&mut socket, "ok").await;
     })
     .await;
-    let config = ClientConfig::new(&server.origin()).unwrap();
+    let config = loopback_client::config(&server.origin()).unwrap();
     let slot = Arc::new(Mutex::new(None::<Client>));
     let setup = slot.clone();
     let worker = slot.clone();
@@ -73,7 +74,7 @@ async fn later_setup_failure_closes_previously_exposed_client() {
             .config(settings())
             .setup(move |mut ctx| async move {
                 let client =
-                    ctx.http_client("downstream", ClientConfig::new("http://127.0.0.1:1")?)?;
+                    ctx.http_client("downstream", loopback_client::config("http://127.0.0.1:1")?)?;
                 let _ = sender.send(client);
                 Err("later resource failed".into())
             })
@@ -100,7 +101,7 @@ async fn retained_unpolled_body_reports_cleanup_timeout_then_releases_on_poll() 
         reply(&mut socket, "held").await;
     })
     .await;
-    let (running, client) = start(ClientConfig::new(&server.origin()).unwrap()).await;
+    let (running, client) = start(loopback_client::config(&server.origin()).unwrap()).await;
     let mut response = client.get("/").unwrap().send(deadline()).await.unwrap();
     let began = Instant::now();
     running.handle().shutdown();
@@ -134,7 +135,7 @@ async fn close_cancels_an_actively_polled_stalled_exchange() {
         }
     })
     .await;
-    let (running, client) = start(ClientConfig::new(&server.origin()).unwrap()).await;
+    let (running, client) = start(loopback_client::config(&server.origin()).unwrap()).await;
     let sending = client.clone();
     let task = tokio::spawn(async move {
         sending

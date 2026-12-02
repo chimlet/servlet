@@ -4,7 +4,7 @@ use servlet::{
     App, Running,
     ecosystem::tokio,
     metrics::Registry,
-    sql::{PgOperationError, PgOperations, PgReadiness, PgSession, query_scalar},
+    sql::{PgConfig, PgOperationError, PgOperations, PgReadiness, PgSession, query_scalar},
     sync::oneshot,
     time::{Instant, sleep},
 };
@@ -17,6 +17,20 @@ use std::{
 };
 
 pub(super) async fn start(name: &str) -> (Running, PgOperations, Registry) {
+    let config = config(false)
+        .with_readiness(PgReadiness::NotRequired)
+        .unwrap()
+        .with_session(PgSession {
+            statement_timeout: Duration::from_secs(1),
+            ..PgSession::default()
+        })
+        .unwrap();
+    start_with_config(name, config).await
+}
+pub(super) async fn start_with_config(
+    name: &str,
+    config: PgConfig,
+) -> (Running, PgOperations, Registry) {
     let metrics = Registry::new();
     let (sender, receiver) = oneshot::channel();
     let name = name.to_owned();
@@ -24,12 +38,6 @@ pub(super) async fn start(name: &str) -> (Running, PgOperations, Registry) {
         .config(settings())
         .metrics(metrics.clone())
         .setup(move |mut ctx| async move {
-            let config = config(false)
-                .with_readiness(PgReadiness::NotRequired)?
-                .with_session(PgSession {
-                    statement_timeout: Duration::from_secs(1),
-                    ..PgSession::default()
-                })?;
             let database = ctx.postgres_operations("primary", config, &[&name]).await?;
             sender
                 .send(database)

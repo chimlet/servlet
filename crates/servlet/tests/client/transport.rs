@@ -1,7 +1,8 @@
 //! Observe actual destinations, credentials, bodies, failures, and no retries.
 use super::support::*;
+use crate::loopback_client;
 use servlet::{
-    client::{ClientConfig, ClientError, native::Method},
+    client::{ClientError, native::Method},
     ecosystem::tokio,
     io::{AsyncReadExt, AsyncWriteExt},
     net::TcpListener,
@@ -24,7 +25,7 @@ async fn redirects_never_forward_credentials_and_raw_has_no_configured_headers()
             reply(&mut socket, "raw").await;
         }
     }).await;
-    let config = ClientConfig::new(&server.origin())
+    let config = loopback_client::config(&server.origin())
         .unwrap()
         .with_header("authorization", "Bearer sentinel-secret")
         .unwrap();
@@ -81,7 +82,7 @@ async fn sends_one_write_and_reports_truncated_response_without_retry() {
             .unwrap();
     })
     .await;
-    let (running, client) = start(ClientConfig::new(&server.origin()).unwrap()).await;
+    let (running, client) = start(loopback_client::config(&server.origin()).unwrap()).await;
     let response = client
         .request(Method::POST, "/write")
         .unwrap()
@@ -100,7 +101,7 @@ async fn disconnect_before_headers_does_not_retry_and_errors_drop_secret_url_det
         let _ = request(&mut socket).await;
     })
     .await;
-    let (running, client) = start(ClientConfig::new(&server.origin()).unwrap()).await;
+    let (running, client) = start(loopback_client::config(&server.origin()).unwrap()).await;
     let error = client
         .get("/private?token=secret")
         .unwrap()

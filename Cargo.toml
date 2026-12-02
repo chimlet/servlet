@@ -22,7 +22,8 @@ zlid = { version = "=0.0.1-rc.4", default-features = false }
 async-compression = { version = "0.4", default-features = false, features = ["tokio", "gzip"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 prometheus = { package = "prometheus", version = "0.14", default-features = false }
-sqlx = { package = "sqlx", version = "0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-webpki", "migrate"] }
+# Lease recycling depends on the cancellation behavior of SQLx 0.9.1.
+sqlx = { package = "sqlx", version = "=0.9.1", default-features = false, features = ["postgres", "runtime-tokio", "tls-rustls-ring-webpki", "migrate"] }
 url = { package = "url", version = "2.5.9" }
 percent-encoding = { package = "percent-encoding", version = "2" }
 libc = "0.2"

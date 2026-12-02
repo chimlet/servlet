@@ -52,7 +52,7 @@ impl SetupContext {
                         .execute(lease.connection())
                         .await
                         .map_err(|_| PgError::Initialization)?;
-                    lease.mark_reusable();
+                    lease.recycle(&pool);
                     Ok(())
                 }
             })
@@ -76,7 +76,12 @@ impl SetupContext {
             result = timeout_at(deadline, async {
                 let mut connections = Vec::new();
                 for _ in 0..limits.min_connections.max(1) {
-                    connections.push(pool.acquire().await.map_err(|_| PgError::Initialization)?);
+                    connections.push(Lease::new(
+                        pool.acquire().await.map_err(|_| PgError::Initialization)?,
+                    ));
+                }
+                for connection in connections {
+                    connection.recycle(&pool);
                 }
                 Ok::<(), PgError>(())
             }) => {

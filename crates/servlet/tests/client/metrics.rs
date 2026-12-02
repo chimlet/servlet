@@ -1,5 +1,6 @@
 //! Actual scrapes and cancellation paths prove finite, per-app body-lifetime metrics.
 use super::support::{deadline, reply, request, server, settings, stop};
+use crate::loopback_client;
 use servlet::{
     App, Running,
     client::{Client, ClientConfig, ClientError, ClientLimits},
@@ -76,7 +77,8 @@ async fn body_completion_drop_and_http_statuses_are_visible_in_real_admin_scrape
             .unwrap();
     })
     .await;
-    let (running, client, registry) = start(ClientConfig::new(&server.origin()).unwrap()).await;
+    let (running, client, registry) =
+        start(loopback_client::config(&server.origin()).unwrap()).await;
     let response = client
         .get("/secret-path?token=private-query")
         .unwrap()
@@ -159,7 +161,7 @@ async fn queue_rejection_timeout_deadline_and_cancel_have_separate_fixed_outcome
         ..Default::default()
     };
     let (running, client, registry) = start(
-        ClientConfig::new(&server.origin())
+        loopback_client::config(&server.origin())
             .unwrap()
             .with_limits(limits)
             .unwrap(),
@@ -235,7 +237,7 @@ async fn body_limit_failure_and_same_name_apps_have_independent_metrics() {
         reply(&mut socket, "too much").await;
     })
     .await;
-    let config = ClientConfig::new(&server.origin())
+    let config = loopback_client::config(&server.origin())
         .unwrap()
         .with_limits(ClientLimits {
             max_response_bytes: 2,
@@ -274,9 +276,9 @@ async fn shared_metric_budget_failure_rolls_back_registered_clients() {
         .config(settings())
         .metrics(registry.clone())
         .setup(move |mut ctx| async move {
-            let first = ctx.http_client("first", ClientConfig::new("http://127.0.0.1:1")?)?;
+            let first = ctx.http_client("first", loopback_client::config("http://127.0.0.1:1")?)?;
             let _ = send.send(first);
-            ctx.http_client("second", ClientConfig::new("http://127.0.0.1:1")?)?;
+            ctx.http_client("second", loopback_client::config("http://127.0.0.1:1")?)?;
             Ok(())
         })
         .start()
