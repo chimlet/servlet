@@ -43,6 +43,15 @@ pub(super) struct Server {
     task: tokio::task::JoinHandle<()>,
 }
 impl Server {
+    pub(super) async fn listen<Fut>(scenario: impl FnOnce(TcpListener) -> Fut) -> Self
+    where
+        Fut: Future<Output = ()> + Send + 'static,
+    {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let task = tokio::spawn(scenario(listener));
+        Self { address, task }
+    }
     pub(super) fn origin(&self) -> String {
         format!("http://{}", self.address)
     }
@@ -63,9 +72,7 @@ where
     F: Fn(TcpStream) -> Fut + Send + 'static,
     Fut: Future<Output = ()> + Send,
 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let address = listener.local_addr().unwrap();
-    let task = tokio::spawn(async move {
+    Server::listen(move |listener| async move {
         for _ in 0..count {
             let (socket, _) = listener.accept().await.unwrap();
             handle(socket).await;
@@ -76,8 +83,8 @@ where
                 .is_err(),
             "unexpected retry/connection"
         );
-    });
-    Server { address, task }
+    })
+    .await
 }
 pub(super) async fn request(socket: &mut TcpStream) -> String {
     timeout(Duration::from_secs(3), async {

@@ -8,6 +8,7 @@ mod client {
     mod compression_policy;
     mod lifecycle;
     mod metrics;
+    mod pooling;
     mod support;
     mod transport;
 }
