@@ -1,0 +1,13 @@
+[package]
+name = "servlet-fixture-renamed"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+pudding = { package = "servlet", path = "../../crates/servlet" }
+
+[lints]
+workspace = true

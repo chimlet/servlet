@@ -1,0 +1,13 @@
+[package]
+name = "servlet-fixture-process"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+publish = false
+
+[dependencies]
+servlet = { package = "servlet", path = "../../crates/servlet" }
+
+[lints]
+workspace = true

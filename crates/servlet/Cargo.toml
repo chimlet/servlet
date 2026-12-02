@@ -1,0 +1,55 @@
+[package]
+name = "servlet"
+description = "A small application runtime with an explicit operational contract"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+authors.workspace = true
+
+[features]
+default = []
+recourse = ["dep:recourse", "dep:recourse-axum"]
+client = ["dep:reqwest", "dep:url", "reqwest/stream", "tokio-util/io", "dep:async-compression", "dep:futures-util"]
+postgres = ["dep:sqlx", "dep:url", "dep:percent-encoding"]
+otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:tracing-opentelemetry", "dep:opentelemetry-otlp", "dep:opentelemetry-http", "dep:reqwest", "dep:async-trait", "dep:prost", "dep:opentelemetry-proto"]
+
+[dependencies]
+recourse = { workspace = true, optional = true }
+recourse-axum = { workspace = true, optional = true }
+zlid.workspace = true
+async-compression = { workspace = true, optional = true }
+futures-util = { workspace = true, optional = true }
+prometheus.workspace = true
+sqlx = { workspace = true, optional = true }
+url = { workspace = true, optional = true }
+percent-encoding = { workspace = true, optional = true }
+prost = { workspace = true, optional = true }
+opentelemetry-proto = { workspace = true, optional = true }
+opentelemetry-otlp = { workspace = true, optional = true }
+opentelemetry-http = { workspace = true, optional = true }
+reqwest = { workspace = true, optional = true }
+async-trait = { workspace = true, optional = true }
+opentelemetry = { workspace = true, optional = true }
+opentelemetry_sdk = { workspace = true, optional = true }
+tracing-opentelemetry = { workspace = true, optional = true }
+libc.workspace = true
+serde.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+axum.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body.workspace = true
+http-body-util.workspace = true
+tower.workspace = true
+servlet-macros = { path = "../servlet-macros", version = "=1.0.0-rc.2" }
+
+[dev-dependencies]
+serde_json.workspace = true
+tokio = { workspace = true, features = ["test-util"] }
+
+[lints]
+workspace = true
