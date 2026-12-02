@@ -23,8 +23,7 @@ Create a project with Rust 1.97 or later.
 ```sh
 cargo new hello-servlet
 cd hello-servlet
-cargo add servlet \
-  --git https://github.com/zsumz/servlet
+cargo add servlet@1.0.0
 ```
 
 Save the example as `src/main.rs` and start it with `cargo run`. Call the route from another terminal.
