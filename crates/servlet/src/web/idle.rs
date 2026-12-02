@@ -16,17 +16,25 @@ pub(super) struct IdleBody {
     inner: Body,
     outcome: Option<crate::telemetry::OutcomeToken>,
     idle: Duration,
-    timer: Pin<Box<Sleep>>,
+    timer: Option<Pin<Box<Sleep>>>,
 }
 impl IdleBody {
     pub(super) fn new(inner: Body, idle: Duration) -> Self {
         Self {
+            timer: Some(Box::pin(sleep(idle))),
+            ..Self::on_first_poll(inner, idle)
+        }
+    }
+
+    pub(super) fn on_first_poll(inner: Body, idle: Duration) -> Self {
+        Self {
             inner,
             outcome: None,
             idle,
-            timer: Box::pin(sleep(idle)),
+            timer: None,
         }
     }
+
     pub(super) fn observe(mut self, outcome: Option<crate::telemetry::OutcomeToken>) -> Self {
         self.outcome = outcome;
         self
@@ -40,7 +48,8 @@ impl HttpBody for IdleBody {
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, BoxError>>> {
         let this = self.get_mut();
-        if this.timer.as_mut().poll(cx).is_ready() {
+        let timer = this.timer.get_or_insert_with(|| Box::pin(sleep(this.idle)));
+        if timer.as_mut().poll(cx).is_ready() {
             if let Some(outcome) = &this.outcome {
                 outcome.mark(crate::telemetry::Outcome::TimedOut);
             }
@@ -52,7 +61,7 @@ impl HttpBody for IdleBody {
         }
         match Pin::new(&mut this.inner).poll_frame(cx) {
             Poll::Ready(frame) => {
-                this.timer.as_mut().reset(Instant::now() + this.idle);
+                timer.as_mut().reset(Instant::now() + this.idle);
                 Poll::Ready(frame.map(|frame| frame.map_err(Into::into)))
             }
             Poll::Pending => Poll::Pending,

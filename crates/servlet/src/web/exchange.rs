@@ -192,7 +192,12 @@ impl HttpState {
     ) -> Response<Body> {
         let (mut parts, body) = response.into_parts();
         parts.extensions.insert(TransferDeadline(deadline));
-        let body = ExchangeBody::new(Body::new(IdleBody::new(body, self.idle)), permit, deadline);
+        // A pipelined response can wait for the previous flush before Hyper polls it.
+        let body = ExchangeBody::new(
+            Body::new(IdleBody::on_first_poll(body, self.idle)),
+            permit,
+            deadline,
+        );
         let body = if let Some(observation) = observation {
             Body::new(super::observed::ObservedBody::new(
                 body,

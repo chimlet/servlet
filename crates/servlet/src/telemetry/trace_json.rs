@@ -5,11 +5,12 @@ use std::{
     fmt::{self, Write},
     sync::{Arc, OnceLock},
 };
-use tracing::{Dispatch, Event, Subscriber, dispatcher::WeakDispatch};
+use tracing::{Dispatch, Event, Subscriber, dispatcher::WeakDispatch, span::Id};
 use tracing_subscriber::{
     Layer, Registry,
     fmt::{FmtContext, FormatEvent, FormatFields, MakeWriter, format::Writer},
-    registry::LookupSpan,
+    layer::Context,
+    registry::{LookupSpan, SpanRef},
 };
 
 /// Native Tracing JSON with top-level trace_id/span_id when a trace layer exists.
@@ -24,15 +25,25 @@ impl TraceJson {
     /// Build a JSON formatting layer that obtains trace context from its own subscriber.
     ///
     /// Add a tracing OpenTelemetry layer to the same subscriber to correlate its events.
+    /// Share the [`Dispatch`] created from the owned subscriber across scopes and
+    /// threads and install it with [`tracing::dispatcher::with_default`].
+    /// When installed directly as an `Arc<Subscriber>`, the layer discovers
+    /// the dispatcher on entry to a span visible to the layer. For correlation
+    /// before any visible span entry, share the `Dispatch` as shown below.
     ///
     /// ```
     /// use servlet::{
-    ///     ecosystem::tracing_subscriber::{self, Layer, filter::LevelFilter, layer::SubscriberExt},
+    ///     ecosystem::{
+    ///         tracing,
+    ///         tracing_subscriber::{self, Layer, filter::LevelFilter, layer::SubscriberExt},
+    ///     },
     ///     telemetry::TraceJson,
     /// };
     ///
     /// let subscriber = tracing_subscriber::registry()
     ///     .with(TraceJson::layer(std::io::stderr).with_filter(LevelFilter::INFO));
+    /// let dispatch = tracing::Dispatch::new(subscriber);
+    /// tracing::dispatcher::with_default(&dispatch, || tracing::info!("running"));
     /// ```
     pub fn layer<S, W>(writer: W) -> impl Layer<S>
     where
@@ -69,9 +80,42 @@ where
 #[derive(Clone, Default)]
 struct TraceJsonDispatch(Arc<OnceLock<WeakDispatch>>);
 
-impl<S: Subscriber> Layer<S> for TraceJsonDispatch {
+struct EnteredDispatch(WeakDispatch);
+
+impl<S> Layer<S> for TraceJsonDispatch
+where
+    S: Subscriber + for<'a> LookupSpan<'a>,
+{
     fn on_register_dispatch(&self, dispatch: &Dispatch) {
         let _ = self.0.set(dispatch.downgrade());
+    }
+
+    fn on_enter(&self, id: &Id, ctx: Context<'_, S>) {
+        if self.0.get().is_some() {
+            return;
+        }
+        let Some(span) = ctx.span(id) else {
+            return;
+        };
+        // Arc<Subscriber> in tracing-core omits the registration callback.
+        // Span::enter calls its dispatcher directly, so the scoped default is
+        // available here. Verify it belongs to this layer before saving it.
+        let dispatch = tracing::dispatcher::get_default(|dispatch| {
+            dispatch
+                .downcast_ref::<Self>()
+                .filter(|layer| Arc::ptr_eq(&self.0, &layer.0))
+                .map(|_| dispatch.downgrade())
+        });
+        if let Some(dispatch) = dispatch {
+            let mut extensions = span.extensions_mut();
+            if extensions
+                .get_mut::<EnteredDispatch>()
+                .and_then(|entered| entered.0.upgrade())
+                .is_none()
+            {
+                extensions.replace(EnteredDispatch(dispatch));
+            }
+        }
     }
 }
 
@@ -90,6 +134,18 @@ where
             .0
             .get()
             .and_then(WeakDispatch::upgrade)
+            .or_else(|| {
+                // Release the extensions read guard before looking up OpenTelemetry.
+                let entered =
+                    |span: SpanRef<'_, S>| span.extensions().get::<EnteredDispatch>()?.0.upgrade();
+                // An explicit parent may never have been entered. A dispatcher
+                // recorded on the current span can still resolve its context.
+                event
+                    .parent()
+                    .and_then(|id| ctx.span(id))
+                    .and_then(entered)
+                    .or_else(|| ctx.lookup_current().and_then(entered))
+            })
             .and_then(|dispatch| event_context(ctx, event, &dispatch));
         format_event(ctx, writer, event, context)
     }
