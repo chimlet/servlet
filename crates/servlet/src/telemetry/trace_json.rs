@@ -80,7 +80,17 @@ where
 #[derive(Clone, Default)]
 struct TraceJsonDispatch(Arc<OnceLock<WeakDispatch>>);
 
-struct EnteredDispatch(WeakDispatch);
+#[derive(Default)]
+struct EnteredDispatch {
+    identity: Arc<()>,
+    dispatch: Option<WeakDispatch>,
+}
+
+impl EnteredDispatch {
+    fn dispatch(&self) -> Option<Dispatch> {
+        self.dispatch.as_ref().and_then(WeakDispatch::upgrade)
+    }
+}
 
 impl<S> Layer<S> for TraceJsonDispatch
 where
@@ -97,23 +107,38 @@ where
         let Some(span) = ctx.span(id) else {
             return;
         };
-        // Arc<Subscriber> in tracing-core omits the registration callback.
-        // Span::enter calls its dispatcher directly, so the scoped default is
-        // available here. Verify it belongs to this layer before saving it.
+        // Arc<Subscriber> omits the registration callback. Span::enter calls
+        // its dispatcher directly, so we can check the scoped default here.
+        let identity = {
+            let mut extensions = span.extensions_mut();
+            if let Some(entered) = extensions.get_mut::<EnteredDispatch>() {
+                if entered.dispatch().is_some() {
+                    return;
+                }
+                entered.identity.clone()
+            } else {
+                let entered = EnteredDispatch::default();
+                let identity = entered.identity.clone();
+                extensions.insert(entered);
+                identity
+            }
+        };
+
         let dispatch = tracing::dispatcher::get_default(|dispatch| {
-            dispatch
-                .downcast_ref::<Self>()
-                .filter(|layer| Arc::ptr_eq(&self.0, &layer.0))
-                .map(|_| dispatch.downgrade())
+            // The marker belongs to the span storage shared by all layers.
+            // Distinct subscribers can assign the same numeric span ID.
+            let candidate = dispatch.downcast_ref::<S>()?.span(id)?;
+            let extensions = candidate.extensions();
+            let entered = extensions.get::<EnteredDispatch>()?;
+            Arc::ptr_eq(&identity, &entered.identity).then(|| dispatch.downgrade())
         });
         if let Some(dispatch) = dispatch {
             let mut extensions = span.extensions_mut();
-            if extensions
+            let entered = extensions
                 .get_mut::<EnteredDispatch>()
-                .and_then(|entered| entered.0.upgrade())
-                .is_none()
-            {
-                extensions.replace(EnteredDispatch(dispatch));
+                .expect("span retains its dispatcher marker");
+            if entered.dispatch().is_none() {
+                entered.dispatch = Some(dispatch);
             }
         }
     }
@@ -137,14 +162,14 @@ where
             .or_else(|| {
                 // Release the extensions read guard before looking up OpenTelemetry.
                 let entered =
-                    |span: SpanRef<'_, S>| span.extensions().get::<EnteredDispatch>()?.0.upgrade();
-                // An explicit parent may never have been entered. A dispatcher
-                // recorded on the current span can still resolve its context.
-                event
-                    .parent()
-                    .and_then(|id| ctx.span(id))
-                    .and_then(entered)
-                    .or_else(|| ctx.lookup_current().and_then(entered))
+                    |span: SpanRef<'_, S>| span.extensions().get::<EnteredDispatch>()?.dispatch();
+                ctx.event_scope()
+                    .and_then(|mut scope| scope.find_map(entered))
+                    .or_else(|| {
+                        // An explicit parent may never have been entered.
+                        event.parent()?;
+                        ctx.lookup_current()?.scope().find_map(entered)
+                    })
             })
             .and_then(|dispatch| event_context(ctx, event, &dispatch));
         format_event(ctx, writer, event, context)
