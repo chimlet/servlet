@@ -1,0 +1,94 @@
+name: CI
+
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 25
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, macos-15, windows-2025]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Default features
+        run: cargo test --locked --workspace
+      - name: All features
+        run: cargo test --locked --workspace --all-features
+
+  quality:
+    name: Format, lint, and package
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Clippy
+        run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
+      - name: Build packages
+        run: cargo package --locked --all-features -p servlet-macros -p servlet
+
+  msrv:
+    name: Minimum supported Rust
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check on the minimum toolchain
+        run: |
+          msrv=$(python3 -c 'import tomllib; print(tomllib.load(open("Cargo.toml", "rb"))["workspace"]["package"]["rust-version"])')
+          if [[ "$msrv" =~ ^[0-9]+\.[0-9]+$ ]]; then
+            msrv="$msrv.0"
+          fi
+          rustup toolchain install "$msrv" --profile minimal
+          cargo +"$msrv" check --locked --workspace --all-targets --all-features
+
+  integration:
+    name: Linux integration
+    runs-on: ubuntu-24.04
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: PostgreSQL
+        run: python3 -B scripts/postgres_test.py
+      - name: Client TLS and connection behavior
+        run: python3 -B scripts/client_security_test.py
+      - name: Process lifecycle and pressure
+        run: |
+          cargo build --locked -p servlet-fixture-process
+          python3 -B scripts/lab_child_test.py
+          python3 -B scripts/process_test.py
+          python3 -B scripts/pressure_test.py
+      - name: Standalone consumer fixtures
+        run: |
+          cargo run --locked -p servlet-fixture-single
+          cargo run --locked -p servlet-fixture-renamed
