@@ -99,7 +99,17 @@ impl Driver {
             }))
             .map_err(|_| Error::Registration("configuration override panicked".into()))?;
         }
-        self.registration.config.validate()?;
+        let role = self.registration.role;
+        self.registration
+            .config
+            .validate_with_api(role.includes_api())?;
+        if !role.includes_api() {
+            self.registration.http = false;
+            self.router = Router::new();
+        }
+        if !role.includes_workers() {
+            self.registration.workers.clear();
+        }
         crate::health::prepare(&mut self.registration, &self.shared)?;
         if self.registration.name.trim().is_empty() {
             return Err(Error::Registration(
@@ -188,7 +198,12 @@ impl Driver {
 
     pub(super) fn shutdown_config(&self) -> AppConfig {
         // Invalid startup settings must still permit bounded rollback of registered cleanup.
-        if self.registration.config.validate().is_ok() {
+        if self
+            .registration
+            .config
+            .validate_with_api(self.registration.role.includes_api())
+            .is_ok()
+        {
             self.registration.config.clone()
         } else {
             AppConfig::default()

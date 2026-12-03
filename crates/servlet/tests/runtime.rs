@@ -11,6 +11,9 @@ mod support;
 #[path = "runtime/workers.rs"]
 mod workers;
 
+#[path = "runtime/components.rs"]
+mod components;
+
 #[path = "runtime/admission.rs"]
 mod admission;
 #[path = "runtime/body.rs"]

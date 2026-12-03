@@ -4,6 +4,7 @@ use std::future::Future;
 
 use axum::{Router, handler::Handler, routing};
 
+use super::Role;
 use crate::{
     AppConfig,
     task::{self, Cleanup, Worker, WorkerContext},
@@ -13,6 +14,8 @@ type ConfigOverride = Box<dyn FnOnce(&mut AppConfig) + Send>;
 
 pub(crate) struct Registration {
     pub name: String,
+    pub role: Role,
+    pub component_name: Option<String>,
     pub metrics: crate::metrics::Registry,
     pub config: AppConfig,
     pub environment: bool,
@@ -44,6 +47,8 @@ where
             router: Router::new(),
             registration: Registration {
                 name: name.into(),
+                role: Role::default(),
+                component_name: None,
                 metrics: crate::metrics::Registry::owned(),
                 config: AppConfig::default(),
                 environment: true,
@@ -56,6 +61,15 @@ where
                 setup: None,
             },
         }
+    }
+
+    /// Select the application work to start. The default is [Role::All].
+    ///
+    /// Setup can read the role to initialize the resources this process needs.
+    /// The configured admin listener is available in every role.
+    pub fn with_role(mut self, role: Role) -> Self {
+        self.registration.role = role;
+        self
     }
 
     /// Attach an application-owned registry for prebuilt state and setup instruments.

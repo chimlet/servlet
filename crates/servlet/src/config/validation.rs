@@ -10,6 +10,10 @@ impl AppConfig {
     /// This performs no I/O. Actual address availability and platform-specific
     /// dual-stack binding behavior must also be checked when acquiring listeners.
     pub fn validate(&self) -> Result<(), ConfigError> {
+        self.validate_with_api(true)
+    }
+
+    pub(crate) fn validate_with_api(&self, includes_api: bool) -> Result<(), ConfigError> {
         for (field, value) in [
             ("request_body_limit", self.request_body_limit),
             ("max_in_flight", self.max_in_flight),
@@ -44,7 +48,7 @@ impl AppConfig {
             if !admin.ip().is_loopback() && !self.allow_remote_admin {
                 return Err(ConfigError::RemoteAdminRequiresOptIn);
             }
-            if overlaps(self.bind, admin) {
+            if includes_api && overlaps(self.bind, admin) {
                 return Err(ConfigError::ConflictingListeners);
             }
         }

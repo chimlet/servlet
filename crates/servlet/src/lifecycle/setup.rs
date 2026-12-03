@@ -24,6 +24,8 @@ impl Driver {
             return Err(failed(FailureKind::StartupTimeout));
         }
         let context = SetupContext {
+            role: self.registration.role,
+            component_name: self.registration.component_name.clone(),
             resources: self.resources.clone(),
             metrics: self.shared.app_metrics.clone(),
             deadline,
@@ -54,8 +56,10 @@ impl Driver {
                     if completed_setup {
                         self.resources.seal();
                         let router = router.try_recv().map_err(|_| failed(FailureKind::StartupCancelled))?;
-                        self.router = catch_unwind(AssertUnwindSafe(|| self.router.clone().merge(router)))
-                            .map_err(|_| failed(FailureKind::Panicked))?;
+                        if self.registration.role.includes_api() {
+                            self.router = catch_unwind(AssertUnwindSafe(|| self.router.clone().merge(router)))
+                                .map_err(|_| failed(FailureKind::Panicked))?;
+                        }
                         return Ok(());
                     }
                 }

@@ -32,7 +32,7 @@ pub mod task;
 pub mod telemetry;
 pub mod web;
 
-pub use app::App;
+pub use app::{App, Components, Role};
 pub use config::{AppConfig, ConfigError};
 pub use lifecycle::{AppHandle, Phase, Running};
 pub use runtime_error::{Error, Failure, FailureKind, Result};

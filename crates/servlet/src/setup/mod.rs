@@ -3,7 +3,7 @@
 mod resources;
 
 use crate::{
-    Result,
+    Result, Role,
     task::{self, Shutdown},
 };
 use axum::Router;
@@ -21,6 +21,8 @@ pub(crate) type Factory = Box<dyn FnOnce(SetupContext) -> SetupFuture + Send>;
 /// Unregistered resources remain application-owned. This is not a service locator.
 /// The context cannot be cloned, and registration closes when setup ends.
 pub struct SetupContext {
+    pub(crate) role: Role,
+    pub(crate) component_name: Option<String>,
     pub(crate) resources: Resources,
     pub(crate) metrics: crate::metrics::Registry,
     pub(crate) deadline: Instant,
@@ -28,6 +30,16 @@ pub struct SetupContext {
 }
 
 impl SetupContext {
+    /// The application work selected for this process.
+    pub fn role(&self) -> Role {
+        self.role
+    }
+
+    /// The name of the selected component, if one was selected.
+    pub fn component_name(&self) -> Option<&str> {
+        self.component_name.as_deref()
+    }
+
     /// The app's bounded metrics registry, also exposed by the admin `/metrics` route.
     /// Register stable definitions during setup and retain native instrument handles
     /// in state. New registrations fail after setup completes or fails.
