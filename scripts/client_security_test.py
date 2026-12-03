@@ -6,6 +6,7 @@ import subprocess
 import tempfile
 from pathlib import Path
 from client_security_server import Server
+from integration_evidence import save_evidence
 from tls_fixture import issue_localhost_tls
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -24,13 +25,16 @@ def main():
         raise RuntimeError("openssl is required for client trust qualification")
     report = {"passed": False, "cases": [], "openssl": subprocess.check_output([openssl, "version"], text=True).strip()}
     servers = []
+    logs = set()
 
     def command(args, log, environment=env, timeout=60):
-        with (work / log).open("wb") as output:
+        log = work / log
+        logs.add(log)
+        with log.open("wb") as output:
             result = subprocess.run([str(a) for a in args], cwd=ROOT, env=environment, stdout=output,
                                     stderr=subprocess.STDOUT, timeout=timeout)
         if result.returncode:
-            raise RuntimeError(f"client qualification command failed; inspect {work / log}")
+            raise RuntimeError(f"client qualification command failed; inspect {log}")
 
     try:
         issue_localhost_tls(work, openssl, command, ca_prefix="servlet-client", wrong_ca="wrong",
@@ -79,12 +83,17 @@ def main():
         report.update(passed=True, endpoints={name: server.snapshot() for name, server in zip(("tls", "http", "proxy", "reset", "stall"), servers)})
     finally:
         report["endpoints"] = {name: server.snapshot() for name, server in zip(("tls", "http", "proxy", "reset", "stall"), servers)}
-        for server in reversed(servers):
-            server.close()
-        for key in work.glob("*.key"):
-            key.unlink()
-        (work / "results.json").write_text(json.dumps(report, indent=2) + "\n")
-        print(f"client security artifacts: {work}", flush=True)
+        stopped = False
+        try:
+            for server in reversed(servers):
+                server.close()
+            for key in work.glob("*.key"):
+                key.unlink()
+            stopped = True
+        finally:
+            report["passed"] = report["passed"] and stopped
+            save_evidence(work, logs, report, redactions=("private-client-token",))
+            print(f"client security artifacts: {work}", flush=True)
 
 
 if __name__ == "__main__":

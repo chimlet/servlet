@@ -1,5 +1,4 @@
 """Qualify managed pools against an isolated TLS PostgreSQL cluster; never skip."""
-import json
 import os
 import secrets
 import shutil
@@ -9,6 +8,7 @@ import tempfile
 import time
 import sys
 from pathlib import Path
+from integration_evidence import save_evidence
 from tls_fixture import issue_localhost_tls
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -43,13 +43,18 @@ def main():
     started = False
     report = {"passed": False, "version": subprocess.check_output([str(bins / "postgres"), "--version"], text=True).strip()}
 
+    server_log = work / "server.log"
+    logs = {server_log}
+
     def run(args, log, input_text=None, timeout=60):
-        with (work / log).open("ab") as output:
+        log = work / log
+        logs.add(log)
+        with log.open("ab") as output:
             result = subprocess.run([str(arg) for arg in args], input=input_text, text=True,
                                     stdout=output, stderr=subprocess.STDOUT, env=env,
                                     cwd=ROOT, timeout=timeout)
         if result.returncode:
-            raise RuntimeError(f"PostgreSQL qualification command failed; inspect {work / log}")
+            raise RuntimeError(f"PostgreSQL qualification command failed; inspect {log}")
 
     try:
         run([bins / "initdb", "-D", data, "-U", "servlet_admin", "--pwfile", password_file,
@@ -68,7 +73,7 @@ def main():
                          f"ssl=on\nssl_cert_file='{work / 'server.crt'}'\nssl_key_file='{work / 'server.key'}'\n"
                          "max_connections=32\nshared_buffers='16MB'\nlogging_collector=off\n")
         started = True
-        run([bins / "pg_ctl", "-D", data, "-l", work / "server.log", "-w", "-t", "15", "start"], "control.log")
+        run([bins / "pg_ctl", "-D", data, "-l", server_log, "-w", "-t", "15", "start"], "control.log")
         admin_url = f"postgres://servlet_admin:{admin_password}@127.0.0.1:{port}/postgres"
         env["PGPASSWORD"] = admin_password
         run([bins / "psql", "-h", "127.0.0.1", "-p", str(port), "-U", "servlet_admin", "-d", "postgres", "-v", "ON_ERROR_STOP=1"],
@@ -89,18 +94,16 @@ def main():
                 stopped = True
         finally:
             report["passed"] = report["passed"] and stopped
-            for log in work.glob("*.log"):
-                text = log.read_text(errors="replace")
-                log.write_text(text.replace(admin_password, "[REDACTED]").replace(app_password, "[REDACTED]"))
-            (work / "results.json").write_text(json.dumps(report, indent=2) + "\n")
-            # Retain reports/logs and public certificates, never credentials or database files.
-            if stopped:
-                shutil.rmtree(data, ignore_errors=True)
-            password_file.unlink(missing_ok=True)
-            if stopped:
-                for key in work.glob("*.key"):
-                    key.unlink()
-            print(f"PostgreSQL evidence: {work}", flush=True)
+            try:
+                save_evidence(work, logs, report, redactions=(admin_password, app_password))
+            finally:
+                if stopped:
+                    shutil.rmtree(data, ignore_errors=True)
+                password_file.unlink(missing_ok=True)
+                if stopped:
+                    for key in work.glob("*.key"):
+                        key.unlink()
+                print(f"PostgreSQL evidence: {work}", flush=True)
     print(f"PostgreSQL qualification passed ({report['version']})", flush=True)
 
 

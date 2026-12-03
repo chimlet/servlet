@@ -17,6 +17,7 @@ const OP_OUTCOMES: [&str; 6] = [
     "cancelled",
     "invalid_deadline",
 ];
+const OP_CANCELLED: usize = 4;
 const ACQUIRE_OUTCOMES: [&str; 4] = ["ok", "error", "timeout", "cancelled"];
 const BUCKETS: [f64; 6] = [0.001, 0.005, 0.025, 0.1, 0.5, 2.0];
 
@@ -157,7 +158,7 @@ impl Observation {
             metrics,
             started: Instant::now(),
             acquiring: true,
-            outcome: 4,
+            outcome: OP_CANCELLED,
             span,
         }
     }
@@ -186,7 +187,15 @@ impl Drop for Observation {
             .observe(self.started.elapsed().as_secs_f64());
         self.metrics.outcomes[self.outcome].inc();
         self.span.record("outcome", OP_OUTCOMES[self.outcome]);
-        if self.outcome != 0 {
+        // A panic uses the same outcome counter as a dropped operation.
+        if self.outcome != 0 && (self.outcome != OP_CANCELLED || std::thread::panicking()) {
+            #[cfg(feature = "otel")]
+            {
+                use tracing_opentelemetry::OpenTelemetrySpanExt;
+                // Activate any deferred span so SDK status precedence preserves
+                // an application error that was already set on its builder.
+                let _ = self.span.context();
+            }
             self.span.record("otel.status_code", "ERROR");
         }
     }

@@ -79,8 +79,12 @@ jobs:
         with:
           persist-credentials: false
       - name: PostgreSQL
+        env:
+          SERVLET_TEST_ARTIFACT_DIR: ${{ runner.temp }}/servlet-integration-artifacts
         run: python3 -B scripts/postgres_test.py
       - name: Client TLS and connection behavior
+        env:
+          SERVLET_TEST_ARTIFACT_DIR: ${{ runner.temp }}/servlet-integration-artifacts
         run: python3 -B scripts/client_security_test.py
       - name: Process lifecycle and pressure
         run: |
@@ -92,3 +96,15 @@ jobs:
         run: |
           cargo run --locked -p servlet-fixture-single
           cargo run --locked -p servlet-fixture-renamed
+      - name: Upload sanitized integration diagnostics
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: integration-diagnostics-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/servlet-integration-artifacts/postgres/candidate-*/*.log
+            ${{ runner.temp }}/servlet-integration-artifacts/postgres/candidate-*/results.json
+            ${{ runner.temp }}/servlet-integration-artifacts/client-security/candidate-*/*.log
+            ${{ runner.temp }}/servlet-integration-artifacts/client-security/candidate-*/results.json
+          if-no-files-found: ignore
+          retention-days: 7
