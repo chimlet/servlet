@@ -23,7 +23,7 @@ impl Shutdown {
     }
 }
 
-/// A required worker's startup gate and shutdown notification.
+/// Startup readiness and shutdown notification for a worker or service.
 pub struct WorkerContext {
     name: String,
     ready: AtomicBool,

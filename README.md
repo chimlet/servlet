@@ -2,7 +2,7 @@
 
 [![CI](https://github.com/chimlet/servlet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/chimlet/servlet/actions/workflows/ci.yml)
 
-Servlet runs Axum routes and supervises background workers on Tokio. It starts serving requests once workers are ready and health checks pass. On shutdown, it drains in-flight requests.
+Servlet runs Axum routes and supervises background tasks on Tokio. Tasks and readiness checks gate startup. On shutdown, it drains in-flight requests.
 
 ```rust
 use servlet::{App, Result};
@@ -16,7 +16,7 @@ async fn main() -> Result<()> {
 }
 ```
 
-Pass an existing router to `App::http`. Register long-running tasks with `App::worker`.
+Pass an existing router to `App::http`.
 
 ## Run the example
 
@@ -25,7 +25,7 @@ Create a project with Rust 1.97 or later.
 ```sh
 cargo new hello-servlet
 cd hello-servlet
-cargo add servlet@1.0.0
+cargo add servlet@1.1.0
 ```
 
 Save the example as `src/main.rs` and start it with `cargo run`. Call the route from another terminal.
@@ -34,6 +34,18 @@ Save the example as `src/main.rs` and start it with `cargo run`. Call the route 
 $ curl http://127.0.0.1:8080/
 hello
 ```
+
+## Roles and components
+
+Use `App::with_role` to choose what a process runs. For a binary with several named components, register factories with `Components::component` and pick one with `Components::select`.
+
+| Role | Application HTTP | `App::worker` | `App::service` |
+| --- | --- | --- | --- |
+| `All` (default) | Yes | Yes | Yes |
+| `Api` | Yes | No | Yes |
+| `Worker` | No | Yes | Yes |
+
+Services and workers start after setup and call `ctx.ready()` when ready. The configured admin listener stays available in every role. Use `AppConfig::from_env_for_role` when loading settings explicitly.
 
 ## Health and metrics
 
@@ -59,7 +71,7 @@ cargo doc --locked -p servlet \
 
 ## Dependency versions
 
-Servlet 1.0.0 declares these requirements in its manifest. The release lockfile records the exact versions tested. [Cargo.lock at v1.0.0](https://github.com/chimlet/servlet/blob/v1.0.0/Cargo.lock)
+Servlet 1.1.0 declares these requirements in its manifest. The release lockfile records the exact versions tested. [Cargo.lock at v1.1.0](https://github.com/chimlet/servlet/blob/v1.1.0/Cargo.lock)
 
 | Crate | Cargo requirement | Tested version |
 | --- | --- | --- |

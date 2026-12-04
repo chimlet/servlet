@@ -1,4 +1,4 @@
-//! Route composition and application-owned worker/cleanup registrations.
+//! Route composition and application-owned task registrations.
 
 use std::future::Future;
 
@@ -141,8 +141,36 @@ where
         }
     }
 
-    /// Register a required, long-running worker. Returning early is a failure.
-    pub fn worker<F, Fut>(mut self, name: impl Into<String>, factory: F) -> Self
+    /// Register a required, long-running worker for [`Role::All`] and [`Role::Worker`].
+    /// Returning early is a failure.
+    pub fn worker<F, Fut>(self, name: impl Into<String>, factory: F) -> Self
+    where
+        F: FnOnce(WorkerContext) -> Fut + Send + 'static,
+        Fut: Future<Output = task::Result> + Send + 'static,
+    {
+        self.register_task(name, factory, false)
+    }
+
+    /// Register a required, long-running service that starts in every role.
+    ///
+    /// Services start after setup. They share task names, startup readiness,
+    /// failure handling, and shutdown with [`Self::worker`]. Call
+    /// [`WorkerContext::ready`] when a service is ready. Returning early is a
+    /// failure.
+    pub fn service<F, Fut>(self, name: impl Into<String>, factory: F) -> Self
+    where
+        F: FnOnce(WorkerContext) -> Fut + Send + 'static,
+        Fut: Future<Output = task::Result> + Send + 'static,
+    {
+        self.register_task(name, factory, true)
+    }
+
+    fn register_task<F, Fut>(
+        mut self,
+        name: impl Into<String>,
+        factory: F,
+        runs_in_api: bool,
+    ) -> Self
     where
         F: FnOnce(WorkerContext) -> Fut + Send + 'static,
         Fut: Future<Output = task::Result> + Send + 'static,
@@ -150,6 +178,7 @@ where
         self.registration.workers.push(Worker {
             name: name.into(),
             factory: Box::new(move |context| Box::pin(factory(context))),
+            runs_in_api,
         });
         self
     }

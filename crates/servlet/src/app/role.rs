@@ -5,7 +5,8 @@ use std::str::FromStr;
 
 /// Select which application routes and workers run.
 ///
-/// The configured admin listener serves health and metrics for every role.
+/// Registered [services](crate::App::service) run in every role. The configured
+/// admin listener serves health and metrics for every role.
 ///
 /// Parse a role supplied by the application's CLI or configuration.
 ///
@@ -34,7 +35,7 @@ impl Role {
         matches!(self, Self::All | Self::Api)
     }
 
-    /// Whether the role runs registered workers.
+    /// Whether the role runs tasks registered with [`crate::App::worker`].
     pub const fn includes_workers(self) -> bool {
         matches!(self, Self::All | Self::Worker)
     }

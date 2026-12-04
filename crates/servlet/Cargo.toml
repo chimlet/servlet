@@ -47,7 +47,7 @@ hyper-util.workspace = true
 http-body.workspace = true
 http-body-util.workspace = true
 tower.workspace = true
-servlet-macros = { path = "../servlet-macros", version = "=1.0.0" }
+servlet-macros = { path = "../servlet-macros", version = "=1.1.0" }
 
 [dev-dependencies]
 serde_json.workspace = true

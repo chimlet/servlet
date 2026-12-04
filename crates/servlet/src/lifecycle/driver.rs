@@ -106,7 +106,9 @@ impl Driver {
             self.router = Router::new();
         }
         if !role.includes_workers() {
-            self.registration.workers.clear();
+            self.registration
+                .workers
+                .retain(|worker| worker.runs_in_api);
         }
         crate::health::prepare(&mut self.registration, &self.shared)?;
         if self.registration.name.trim().is_empty() {
@@ -129,7 +131,10 @@ impl Driver {
             let mut unique = BTreeSet::new();
             for name in names {
                 if name.trim().is_empty() || !unique.insert(name) {
-                    return Err(Error::Registration("worker and cleanup names must be nonempty and unique within their category".into()));
+                    return Err(Error::Registration(
+                        "task and cleanup names must be nonempty and unique within their category"
+                            .into(),
+                    ));
                 }
             }
         }

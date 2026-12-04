@@ -83,6 +83,7 @@ pub(crate) fn prepare(registration: &mut Registration, shared: &Arc<Shared>) -> 
         let state = shared.clone();
         registration.workers.push(Worker {
             name: format!("{WORKER_NAME_PREFIX}{}", check.name),
+            runs_in_api: true,
             factory: Box::new(move |context| Box::pin(async move {
                 let shutdown = context.shutdown();
                 loop {

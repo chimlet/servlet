@@ -9,6 +9,7 @@ pub(crate) type Work = Pin<Box<dyn Future<Output = Result> + Send>>;
 pub(crate) struct Worker {
     pub name: String,
     pub factory: Box<dyn FnOnce(WorkerContext) -> Work + Send>,
+    pub runs_in_api: bool,
 }
 
 pub(crate) type CleanupFactory = Box<dyn FnOnce() -> Work + Send>;

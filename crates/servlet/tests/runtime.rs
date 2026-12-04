@@ -13,6 +13,8 @@ mod workers;
 
 #[path = "runtime/components.rs"]
 mod components;
+#[path = "runtime/services.rs"]
+mod services;
 #[path = "runtime/worker_roles.rs"]
 mod worker_roles;
 

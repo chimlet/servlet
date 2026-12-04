@@ -28,6 +28,8 @@ async fn selected_component_starts_only_the_requested_role() {
         settings.admin_bind = Some(settings.bind);
         let worker_started = Arc::new(AtomicBool::new(false));
         let started = worker_started.clone();
+        let service_started = Arc::new(AtomicBool::new(false));
+        let started_service = service_started.clone();
         let resource_closed = Arc::new(AtomicBool::new(false));
         let closed = resource_closed.clone();
         let app = Components::new()
@@ -42,6 +44,12 @@ async fn selected_component_starts_only_the_requested_role() {
                         "/application",
                         |State(message): State<&'static str>| async move { message },
                     )
+                    .service("inventory", |ctx| async move {
+                        started_service.store(true, Ordering::SeqCst);
+                        ctx.ready();
+                        ctx.shutdown().cancelled().await;
+                        Ok(())
+                    })
                     .worker("replicate", |ctx| async move {
                         started.store(true, Ordering::SeqCst);
                         ctx.ready();
@@ -65,6 +73,7 @@ async fn selected_component_starts_only_the_requested_role() {
         let handle = running.handle();
         let admin = handle.admin_addr().unwrap();
         assert!(handle.is_ready());
+        assert!(service_started.load(Ordering::SeqCst));
         assert_eq!(worker_started.load(Ordering::SeqCst), has_workers);
         assert_eq!(running.local_addr().is_some(), has_api);
         if let Some(address) = running.local_addr() {
