@@ -1,10 +1,20 @@
 //! A selected component owns startup, with independent application and admin listeners.
 
 use super::support::{config, get};
-use servlet::{App, Components, Role, ecosystem::tokio, sync::oneshot, web::State};
-use std::sync::{
-    Arc,
-    atomic::{AtomicBool, Ordering},
+use servlet::{
+    App, Components, Role,
+    ecosystem::tokio,
+    health::CheckPolicy,
+    sync::{Notify, oneshot},
+    time::{sleep, timeout},
+    web::State,
+};
+use std::{
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
+    time::Duration,
 };
 
 #[tokio::test]
@@ -77,6 +87,93 @@ async fn selected_component_starts_only_the_requested_role() {
         handle.shutdown();
         running.wait().await.unwrap();
         assert!(resource_closed.load(Ordering::SeqCst));
+    }
+}
+
+#[tokio::test]
+async fn api_role_keeps_builder_and_setup_dependency_checks() {
+    for pending in ["builder", "setup"] {
+        let dependency = |name| {
+            let healthy = Arc::new(AtomicBool::new(name != pending));
+            let checked = Arc::new(Notify::new());
+            let health = healthy.clone();
+            let attempt = checked.clone();
+            let check = move || {
+                let healthy = health.load(Ordering::SeqCst);
+                attempt.notify_one();
+                async move {
+                    if healthy {
+                        Ok(())
+                    } else {
+                        Err("dependency unavailable".into())
+                    }
+                }
+            };
+            (healthy, checked, check)
+        };
+        let (builder_healthy, builder_checked, builder_check) = dependency("builder");
+        let (setup_healthy, setup_checked, setup_check) = dependency("setup");
+        let policy = CheckPolicy {
+            interval: Duration::from_millis(10),
+            timeout: Duration::from_millis(100),
+        };
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let admin = listener.local_addr().unwrap();
+        drop(listener);
+        let mut settings = config();
+        settings.admin_bind = Some(admin);
+        let starting = tokio::spawn(
+            App::new("standalone-api")
+                .config(settings)
+                .with_role(Role::Api)
+                .get("/application", async || "running")
+                .worker("inactive", |_| async {
+                    panic!("API role must skip application workers")
+                })
+                .readiness("builder", policy, builder_check)
+                .setup(move |mut ctx| async move {
+                    ctx.readiness("setup", policy, setup_check)?;
+                    Ok(())
+                })
+                .start(),
+        );
+
+        timeout(Duration::from_secs(1), async {
+            tokio::join!(builder_checked.notified(), setup_checked.notified());
+        })
+        .await
+        .expect("both dependency checks must run before startup completes");
+        assert!(get(admin, "/ready").await.starts_with("HTTP/1.1 503"));
+        assert!(!starting.is_finished(), "startup must wait for {pending}");
+
+        builder_healthy.store(true, Ordering::SeqCst);
+        setup_healthy.store(true, Ordering::SeqCst);
+        let running = starting.await.unwrap().unwrap();
+        let handle = running.handle();
+        assert!(get(admin, "/ready").await.starts_with("HTTP/1.1 200"));
+        assert!(
+            get(running.local_addr().unwrap(), "/application")
+                .await
+                .ends_with("running")
+        );
+
+        for (name, healthy) in [("builder", builder_healthy), ("setup", setup_healthy)] {
+            for (desired, status) in [(false, "HTTP/1.1 503"), (true, "HTTP/1.1 200")] {
+                healthy.store(desired, Ordering::SeqCst);
+                timeout(Duration::from_secs(1), async {
+                    while handle.is_ready() != desired {
+                        sleep(Duration::from_millis(2)).await;
+                    }
+                })
+                .await
+                .unwrap_or_else(|_| panic!("readiness must track the {name} dependency"));
+                assert!(get(admin, "/ready").await.starts_with(status));
+                assert!(get(admin, "/live").await.starts_with("HTTP/1.1 200"));
+            }
+        }
+
+        handle.shutdown();
+        running.wait().await.unwrap();
     }
 }
 

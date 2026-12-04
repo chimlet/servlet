@@ -100,9 +100,7 @@ impl Driver {
             .map_err(|_| Error::Registration("configuration override panicked".into()))?;
         }
         let role = self.registration.role;
-        self.registration
-            .config
-            .validate_with_api(role.includes_api())?;
+        self.registration.config.validate_for_role(role)?;
         if !role.includes_api() {
             self.registration.http = false;
             self.router = Router::new();
@@ -201,7 +199,7 @@ impl Driver {
         if self
             .registration
             .config
-            .validate_with_api(self.registration.role.includes_api())
+            .validate_for_role(self.registration.role)
             .is_ok()
         {
             self.registration.config.clone()

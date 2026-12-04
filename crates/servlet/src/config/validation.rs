@@ -3,17 +3,23 @@
 use std::net::SocketAddr;
 
 use super::{AppConfig, ConfigError};
+use crate::Role;
 
 impl AppConfig {
-    /// Validate capacities, budgets, and administrative listener intent.
-    ///
-    /// This performs no I/O. Actual address availability and platform-specific
-    /// dual-stack binding behavior must also be checked when acquiring listeners.
+    /// Validate the configuration for [`Role::All`].
+    /// See [`Self::validate_for_role`] for the checks performed.
     pub fn validate(&self) -> Result<(), ConfigError> {
-        self.validate_with_api(true)
+        self.validate_for_role(Role::All)
     }
 
-    pub(crate) fn validate_with_api(&self, includes_api: bool) -> Result<(), ConfigError> {
+    /// Validate capacities, budgets, and listeners for the selected role.
+    ///
+    /// The application and admin listeners are checked for overlap in [`Role::All`]
+    /// and [`Role::Api`]. Remote admin binding requires opt-in for every role.
+    ///
+    /// This performs no I/O. Address availability and platform-specific
+    /// dual-stack binding behavior are checked when acquiring listeners.
+    pub fn validate_for_role(&self, role: Role) -> Result<(), ConfigError> {
         for (field, value) in [
             ("request_body_limit", self.request_body_limit),
             ("max_in_flight", self.max_in_flight),
@@ -48,7 +54,7 @@ impl AppConfig {
             if !admin.ip().is_loopback() && !self.allow_remote_admin {
                 return Err(ConfigError::RemoteAdminRequiresOptIn);
             }
-            if includes_api && overlaps(self.bind, admin) {
+            if role.includes_api() && overlaps(self.bind, admin) {
                 return Err(ConfigError::ConflictingListeners);
             }
         }

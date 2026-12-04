@@ -15,6 +15,26 @@ fn parses_all_settings_and_preserves_defaults() {
     assert_eq!(config.request_timeout, Duration::from_secs(15));
     assert_eq!(config.max_in_flight, 128);
 }
+
+#[test]
+fn supplied_environment_is_validated_for_the_selected_role() {
+    let values = [
+        ("SERVLET_BIND", "127.0.0.1:9090"),
+        ("SERVLET_ADMIN_BIND", "127.0.0.1:9090"),
+    ];
+    assert_eq!(
+        AppConfig::from_env_pairs(values).unwrap_err(),
+        ConfigError::ConflictingListeners
+    );
+    assert_eq!(
+        AppConfig::from_env_pairs_for_role(values, Role::Api).unwrap_err(),
+        ConfigError::ConflictingListeners
+    );
+    let config = AppConfig::from_env_pairs_for_role(values, Role::Worker).unwrap();
+    assert_eq!(config.bind.port(), 9090);
+    assert_eq!(config.admin_bind, Some(config.bind));
+}
+
 #[test]
 fn invalid_or_unknown_settings_fail_without_exposing_values() {
     for (key, value) in [

@@ -1,16 +1,26 @@
 //! Parse a single environment snapshot without echoing potentially secret values.
 
 use super::{AppConfig, ConfigError};
+use crate::Role;
 use std::time::Duration;
 
 impl AppConfig {
-    /// Load `SERVLET_*` variables over defaults, rejecting unknown keys and invalid values.
-    /// No dotenv discovery or environment mutation occurs.
+    /// Load `SERVLET_*` variables over defaults and validate for [`Role::All`].
+    /// See [`Self::from_env_for_role`] for other roles and loading behavior.
     pub fn from_env() -> Result<Self, ConfigError> {
+        Self::from_env_for_role(Role::All)
+    }
+
+    /// Load `SERVLET_*` variables over defaults and validate for the selected role.
+    ///
+    /// Unknown keys and invalid values are rejected. No dotenv discovery or
+    /// environment mutation occurs.
+    pub fn from_env_for_role(role: Role) -> Result<Self, ConfigError> {
         let config = Self::load_environment()?;
-        config.validate()?;
+        config.validate_for_role(role)?;
         Ok(config)
     }
+
     pub(crate) fn load_environment() -> Result<Self, ConfigError> {
         let mut values = Vec::new();
         for (key, value) in std::env::vars_os() {
@@ -26,18 +36,32 @@ impl AppConfig {
         }
         Self::parse_pairs(values)
     }
-    /// Load a supplied environment snapshot. Useful for isolated hosts and tests.
-    /// Durations are positive integer milliseconds (`100ms`) or seconds (`30s`).
+
+    /// Load a supplied environment snapshot and validate for [`Role::All`].
+    /// See [`Self::from_env_pairs_for_role`] for other roles and value formats.
     pub fn from_env_pairs<I, K, V>(values: I) -> Result<Self, ConfigError>
     where
         I: IntoIterator<Item = (K, V)>,
         K: AsRef<str>,
         V: AsRef<str>,
     {
+        Self::from_env_pairs_for_role(values, Role::All)
+    }
+
+    /// Load a supplied environment snapshot and validate for the selected role.
+    ///
+    /// Durations are positive integer milliseconds (`100ms`) or seconds (`30s`).
+    pub fn from_env_pairs_for_role<I, K, V>(values: I, role: Role) -> Result<Self, ConfigError>
+    where
+        I: IntoIterator<Item = (K, V)>,
+        K: AsRef<str>,
+        V: AsRef<str>,
+    {
         let config = Self::parse_pairs(values)?;
-        config.validate()?;
+        config.validate_for_role(role)?;
         Ok(config)
     }
+
     fn parse_pairs<I, K, V>(values: I) -> Result<Self, ConfigError>
     where
         I: IntoIterator<Item = (K, V)>,

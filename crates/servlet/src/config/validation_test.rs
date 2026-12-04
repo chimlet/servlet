@@ -3,7 +3,7 @@
 use std::net::{Ipv4Addr, SocketAddr};
 use std::time::Duration;
 
-use super::{AppConfig, ConfigError};
+use super::{AppConfig, ConfigError, Role};
 
 #[test]
 fn zero_capacities_are_rejected() {
@@ -58,7 +58,12 @@ fn every_budget_must_be_positive() {
         ),
     ];
     for (field, config) in cases {
-        assert_eq!(config.validate(), Err(ConfigError::ZeroValue(field)));
+        for role in [Role::All, Role::Api, Role::Worker] {
+            assert_eq!(
+                config.validate_for_role(role),
+                Err(ConfigError::ZeroValue(field))
+            );
+        }
     }
 }
 
@@ -86,8 +91,13 @@ fn remote_admin_requires_explicit_opt_in() {
         config.validate(),
         Err(ConfigError::RemoteAdminRequiresOptIn)
     );
+    assert_eq!(
+        config.validate_for_role(Role::Worker),
+        Err(ConfigError::RemoteAdminRequiresOptIn)
+    );
     config.allow_remote_admin = true;
     assert_eq!(config.validate(), Ok(()));
+    assert_eq!(config.validate_for_role(Role::Worker), Ok(()));
 }
 
 #[test]
@@ -100,7 +110,7 @@ fn loopback_admin_is_allowed_without_remote_opt_in() {
 }
 
 #[test]
-fn identical_and_wildcard_listener_conflicts_are_rejected() {
+fn identical_and_wildcard_listener_conflicts_are_rejected_for_api_roles() {
     for address in [Ipv4Addr::LOCALHOST, Ipv4Addr::UNSPECIFIED] {
         let config = AppConfig {
             bind: SocketAddr::from((address, 8080)),
@@ -108,6 +118,13 @@ fn identical_and_wildcard_listener_conflicts_are_rejected() {
             ..AppConfig::default()
         };
         assert_eq!(config.validate(), Err(ConfigError::ConflictingListeners));
+        for role in [Role::All, Role::Api] {
+            assert_eq!(
+                config.validate_for_role(role),
+                Err(ConfigError::ConflictingListeners)
+            );
+        }
+        assert_eq!(config.validate_for_role(Role::Worker), Ok(()));
     }
 }
 
