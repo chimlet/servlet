@@ -30,6 +30,21 @@ fn invalid_endpoints_and_secrets_never_appear_in_diagnostics() {
     assert!(parsed.with_tls(PgTls::PlaintextLoopback).is_ok());
 }
 #[test]
+fn application_name_overrides_remain_bounded_and_redacted() {
+    let renamed = config()
+        .with_application_name("private-listener-name")
+        .unwrap();
+    assert_eq!(renamed.application_name, "private-listener-name");
+    assert!(!format!("{renamed:?}").contains("private-listener-name"));
+    for invalid in ["", " ", "bad\nname", &"a".repeat(64)] {
+        assert_eq!(
+            config().with_application_name(invalid).unwrap_err(),
+            PgError::Configuration
+        );
+    }
+}
+
+#[test]
 fn tls_and_pool_bounds_require_explicit_valid_policy() {
     assert!(matches!(config().tls, PgTls::VerifyFull));
     assert!(

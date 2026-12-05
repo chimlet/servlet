@@ -1,6 +1,13 @@
 //! A request receives one deadline before waiting for capacity.
-use super::{ClientError, Response, observation::Observation, state::Inner};
+use super::{
+    ClientError, Response, encoding,
+    observation::Observation,
+    state::Inner,
+    target::{MAX_HEADER_VALUE_BYTES, MAX_TARGET_BYTES},
+};
 use axum::http::HeaderMap;
+use base64::{Engine, engine::general_purpose::STANDARD};
+use serde::Serialize;
 use std::sync::Arc;
 use tokio::time::{Instant, timeout_at};
 use tracing::Instrument;
@@ -56,6 +63,70 @@ impl Request {
         self.body = Some(body);
         Ok(self)
     }
+    /// Serialize a JSON body within the request allowance and set its content type.
+    pub fn json<T: Serialize + ?Sized>(self, value: &T) -> Result<Self, ClientError> {
+        let body = encoding::json(value, self.inner.config.limits.max_request_bytes)?;
+        self.header("content-type", "application/json")?.body(body)
+    }
+
+    /// Serialize a form body and set its content type. The encoded body must fit
+    /// the request allowance. Structs, maps, and sequences of pairs are supported.
+    pub fn form<T: Serialize + ?Sized>(self, fields: &T) -> Result<Self, ClientError> {
+        let encoded = encoding::form(fields)?;
+        self.body(encoded.into_bytes())?
+            .header("content-type", "application/x-www-form-urlencoded")
+    }
+
+    /// Append URL-encoded query fields without changing the approved origin.
+    /// The encoded path and query together must fit the 8 KiB target allowance.
+    /// Structs, maps, and sequences of pairs are supported.
+    pub fn query<T: Serialize + ?Sized>(mut self, fields: &T) -> Result<Self, ClientError> {
+        let encoded = encoding::form(fields)?;
+        if encoded.is_empty() {
+            return Ok(self);
+        }
+        let query = self.url.query().filter(|query| !query.is_empty());
+        let previous = query.map_or(0, |query| query.len() + 1);
+        if self.url.path().len() + 1 + previous + encoded.len() > MAX_TARGET_BYTES {
+            return Err(ClientError::Destination);
+        }
+        let query = match query {
+            Some(query) => format!("{query}&{encoded}"),
+            None => encoded,
+        };
+        self.url.set_query(Some(&query));
+        Ok(self)
+    }
+
+    /// Set a sensitive Authorization header for HTTP Basic authentication.
+    pub fn basic_auth(self, username: &str, password: Option<&str>) -> Result<Self, ClientError> {
+        let password = password.unwrap_or_default();
+        let max_input = (MAX_HEADER_VALUE_BYTES - "Basic ".len()) / 4 * 3;
+        if username
+            .len()
+            .saturating_add(password.len())
+            .saturating_add(1)
+            > max_input
+            || username.contains(':')
+            || username
+                .bytes()
+                .chain(password.bytes())
+                .any(|byte| byte.is_ascii_control())
+        {
+            return Err(ClientError::Configuration);
+        }
+        let encoded = STANDARD.encode(format!("{username}:{password}"));
+        self.header("authorization", &format!("Basic {encoded}"))
+    }
+
+    /// Set a sensitive Authorization header for bearer authentication.
+    pub fn bearer_auth(self, token: &str) -> Result<Self, ClientError> {
+        if token.is_empty() || token.len() > MAX_HEADER_VALUE_BYTES - "Bearer ".len() {
+            return Err(ClientError::Configuration);
+        }
+        self.header("authorization", &format!("Bearer {token}"))
+    }
+
     /// Send within the earlier of the inherited cutoff and configured total limit.
     /// Capacity wait and subsequent response consumption use this same cutoff.
     /// No automatic retry or redirect is performed; HTTP error statuses are returned
@@ -92,7 +163,7 @@ impl Request {
                 () = self.inner.closed.cancelled() => Err(ClientError::Closed),
                 result = timeout_at(deadline, transport.execute(request)) => {
                     if Instant::now() >= deadline { Err(ClientError::Deadline) }
-                    else { result.map_err(|_| ClientError::Deadline).and_then(|result| result.map_err(ClientError::transport)) }
+                    else { result.map_err(|_| ClientError::Deadline).and_then(|result| result.map_err(ClientError::request_transport)) }
                 }
             };
             match result {

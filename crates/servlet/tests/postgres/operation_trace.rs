@@ -68,6 +68,14 @@ async fn operation_spans_keep_parentage_and_safe_outcomes_across_awaits() {
                     .await
                     .is_err()
             );
+            assert!(
+                operation
+                    .run_fallible(Instant::now() + Duration::from_secs(1), |_| {
+                        Box::pin(async { Err::<(), _>("private-application-detail") })
+                    })
+                    .await
+                    .is_err()
+            );
         }
         .instrument(parent)
         .await;
@@ -85,7 +93,7 @@ async fn operation_spans_keep_parentage_and_safe_outcomes_across_awaits() {
             .iter()
             .filter(|span| span.name == "postgresql.operation")
             .collect();
-        assert_eq!(children.len(), 3);
+        assert_eq!(children.len(), 4);
         let ok: Vec<_> = children
             .iter()
             .filter(|s| {
@@ -100,15 +108,20 @@ async fn operation_spans_keep_parentage_and_safe_outcomes_across_awaits() {
             ok.iter()
                 .any(|s| s.status == Status::error("application.rejected"))
         );
-        let failed = children
+        let failed: Vec<_> = children
             .iter()
-            .find(|s| {
+            .filter(|s| {
                 s.attributes
                     .iter()
                     .any(|a| a.key.as_str() == "outcome" && a.value.as_str() == "query_error")
             })
-            .unwrap();
-        assert!(matches!(failed.status, Status::Error { .. }));
+            .collect();
+        assert_eq!(failed.len(), 2);
+        assert!(
+            failed
+                .iter()
+                .all(|s| matches!(s.status, Status::Error { .. }))
+        );
         for child in &children {
             assert_eq!(child.parent_span_id, parent.span_context.span_id());
             assert_eq!(
@@ -134,6 +147,7 @@ async fn operation_spans_keep_parentage_and_safe_outcomes_across_awaits() {
         let rendered = format!("{spans:?}");
         for secret in [
             "private-bind-value",
+            "private-application-detail",
             "private_sql_column",
             "private_sql_table",
             "SELECT",
@@ -142,7 +156,7 @@ async fn operation_spans_keep_parentage_and_safe_outcomes_across_awaits() {
         }
     }
     outcome(&metrics, "lookup", "ok", 2);
-    outcome(&metrics, "lookup", "query_error", 1);
+    outcome(&metrics, "lookup", "query_error", 2);
     provider.shutdown().unwrap();
     stop(running, operations).await;
 }

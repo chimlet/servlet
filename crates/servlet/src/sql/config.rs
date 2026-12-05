@@ -88,13 +88,7 @@ impl PgConfig {
     /// Query parameters and fragments are rejected. Password omission means empty;
     /// neither `PG*` variables nor `.pgpass` supply missing values.
     pub fn new(url: &str, application_name: impl Into<String>) -> Result<Self, PgError> {
-        let application_name = application_name.into();
-        if application_name.trim().is_empty()
-            || application_name.len() > 63
-            || application_name.chars().any(char::is_control)
-        {
-            return Err(PgError::Configuration);
-        }
+        let application_name = checked_application_name(application_name)?;
         Ok(Self {
             endpoint: Endpoint::parse(url)?,
             application_name,
@@ -104,6 +98,18 @@ impl PgConfig {
             session: PgSession::default(),
         })
     }
+    /// Set the server-side application name on new connections.
+    ///
+    /// A clone can use a distinct name for a dedicated listener while retaining
+    /// the original endpoint, TLS, and session policy.
+    pub fn with_application_name(
+        mut self,
+        application_name: impl Into<String>,
+    ) -> Result<Self, PgError> {
+        self.application_name = checked_application_name(application_name)?;
+        Ok(self)
+    }
+
     /// Select explicit TLS policy; plaintext only permits a literal loopback address.
     pub fn with_tls(mut self, tls: PgTls) -> Result<Self, PgError> {
         if matches!(&tls, PgTls::VerifyFullWithRoot(root) if root.is_empty() || root.len() > 65536)
@@ -150,7 +156,18 @@ impl PgConfig {
         Ok(self)
     }
 }
-fn valid_duration(duration: Duration) -> bool {
+fn checked_application_name(application_name: impl Into<String>) -> Result<String, PgError> {
+    let application_name = application_name.into();
+    if application_name.trim().is_empty()
+        || application_name.len() > 63
+        || application_name.chars().any(char::is_control)
+    {
+        return Err(PgError::Configuration);
+    }
+    Ok(application_name)
+}
+
+pub(super) fn valid_duration(duration: Duration) -> bool {
     !duration.is_zero() && duration <= Duration::from_secs(86400)
 }
 

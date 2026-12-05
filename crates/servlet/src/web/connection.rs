@@ -49,10 +49,12 @@ where
                 .exchange(request, &outcome)
                 .await
                 .unwrap_or_else(|never| match never {});
-            let deadline = response
+            let limits = response
                 .extensions()
                 .get::<TransferDeadline>()
-                .map_or_else(|| Instant::now() + idle, |deadline| deadline.0);
+                .copied()
+                .unwrap_or_else(|| TransferDeadline(Instant::now() + idle, idle));
+            let deadline = limits.0;
             // Hyper can run the next handler while writing the previous
             // response. Wait here before giving Hyper another response to
             // encode so each flush covers at most one final response.
@@ -67,7 +69,7 @@ where
                     ));
                 }
             }
-            Ok(response.map(|body| TransferBody::new(body, deadline, transfer)))
+            Ok(response.map(|body| TransferBody::new(body, limits, transfer)))
         }
     });
     let mut builder = http1::Builder::new();

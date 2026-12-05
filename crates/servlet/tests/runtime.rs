@@ -15,6 +15,8 @@ mod workers;
 mod components;
 #[path = "runtime/services.rs"]
 mod services;
+#[path = "runtime/stateful_tasks.rs"]
+mod stateful_tasks;
 #[path = "runtime/worker_roles.rs"]
 mod worker_roles;
 
@@ -30,6 +32,8 @@ mod faults;
 mod health;
 #[path = "runtime/protocol.rs"]
 mod protocol;
+#[path = "runtime/streaming.rs"]
+mod streaming;
 #[path = "runtime/transfer.rs"]
 mod transfer;
 
@@ -59,3 +63,6 @@ mod metrics;
 #[cfg(feature = "recourse")]
 #[path = "runtime/recourse.rs"]
 mod recourse;
+
+#[path = "runtime/ergonomics.rs"]
+mod ergonomics;

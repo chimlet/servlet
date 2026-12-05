@@ -58,7 +58,8 @@ async fn recoverable_accept_failure_preserves_worker_and_next_request() {
                 Ok(())
             });
         let serving = tokio::spawn(async move {
-            let mut failures = driver.serve(listeners).await;
+            let http = driver.prepare_http().unwrap();
+            let mut failures = driver.serve(listeners, http).await;
             driver.finish(&mut failures).await;
             failures
         });

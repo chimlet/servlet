@@ -4,7 +4,10 @@ use super::{
     driver::Driver,
 };
 use crate::{Error, Failure, FailureKind, Result, web};
-use std::sync::Arc;
+use std::{
+    panic::{AssertUnwindSafe, catch_unwind},
+    sync::Arc,
+};
 use tokio::{net::TcpListener, time::timeout_at};
 
 pub(super) struct Listeners {
@@ -80,12 +83,40 @@ impl Driver {
         }
         Ok(())
     }
-    pub(super) async fn serve(&mut self, mut listeners: Listeners) -> Vec<Failure> {
-        let http = Arc::new(web::HttpState::new(
+    pub(super) fn prepare_http(&mut self) -> std::result::Result<web::HttpState, Vec<Failure>> {
+        let mut http = web::HttpState::new(
             self.router.clone(),
             self.shared.clone(),
             &self.registration.config,
-        ));
+        )
+        .with_rejection_formatter(self.registration.rejection_formatter.clone())
+        .with_streaming(std::mem::take(&mut self.registration.streaming));
+        if self.registration.http
+            && let Some(wrap) = self.registration.http_wrapper.take()
+        {
+            let result = catch_unwind(AssertUnwindSafe(|| {
+                http.wrap_router(wrap)
+                    .map_err(|error| FailureKind::Error(error.to_string()))
+            }));
+            let kind = match result {
+                Ok(Ok(())) => return Ok(http),
+                Ok(Err(kind)) => kind,
+                Err(_) => FailureKind::Panicked,
+            };
+            return Err(vec![Failure {
+                component: "http wrapper".into(),
+                kind,
+            }]);
+        }
+        Ok(http)
+    }
+
+    pub(super) async fn serve(
+        &mut self,
+        mut listeners: Listeners,
+        http: web::HttpState,
+    ) -> Vec<Failure> {
+        let http = Arc::new(http);
         tracing::info!(application = %self.registration.name, "application ready");
         loop {
             tokio::select! {

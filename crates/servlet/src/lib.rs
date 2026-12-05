@@ -34,7 +34,7 @@ pub mod web;
 
 pub use app::{App, Components, Role};
 pub use config::{AppConfig, ConfigError};
-pub use lifecycle::{AppHandle, Phase, Running};
+pub use lifecycle::{AppHandle, LifecycleStatus, Phase, Running};
 pub use runtime_error::{Error, Failure, FailureKind, Result};
 pub use serde;
 pub use servlet_macros::{instrument, main};

@@ -45,6 +45,11 @@ impl WorkerContext {
         }
     }
 
+    /// The registered name of this task.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
     /// Announce readiness once. Repeated calls have no additional effect.
     pub fn ready(&self) {
         if !self.ready.swap(true, Ordering::AcqRel) {

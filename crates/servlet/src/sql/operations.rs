@@ -4,8 +4,8 @@ use crate::setup::SetupContext;
 use std::{collections::BTreeSet, future::Future, pin::Pin, sync::Arc};
 
 /// A native query/transaction future borrowing the operation's checked-out connection.
-pub type OperationFuture<'connection, T> =
-    Pin<Box<dyn Future<Output = Result<T, super::Error>> + Send + 'connection>>;
+pub type OperationFuture<'connection, T, E = super::Error> =
+    Pin<Box<dyn Future<Output = Result<T, E>> + Send + 'connection>>;
 
 /// Native pool access and the finite operation handles declared during setup.
 #[derive(Clone)]

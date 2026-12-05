@@ -15,6 +15,9 @@ mod session;
 #[path = "postgres/metrics.rs"]
 mod metrics;
 
+#[path = "postgres/listener.rs"]
+mod listener;
+
 #[path = "postgres/operation_cancellation.rs"]
 mod operation_cancellation;
 #[path = "postgres/operations.rs"]

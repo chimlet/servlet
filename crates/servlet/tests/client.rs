@@ -6,6 +6,7 @@ mod client {
     mod bounds;
     mod compression;
     mod compression_policy;
+    mod encoding;
     mod lifecycle;
     mod metrics;
     mod pooling;

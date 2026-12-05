@@ -37,3 +37,38 @@ impl std::fmt::Display for PgOperationError {
     }
 }
 impl std::error::Error for PgOperationError {}
+
+/// A bounded operation failure from [`super::PgOperation::run_fallible`].
+///
+/// Formatting this error or inspecting its error chain does not expose application
+/// errors, SQL, or binds. Match on its variants to access those details explicitly.
+#[non_exhaustive]
+pub enum PgFallibleOperationError<E> {
+    /// Acquisition or deadline failure from Servlet.
+    Operation(PgOperationError),
+    /// The error returned by the application callback.
+    Application(E),
+}
+
+impl<E> From<PgOperationError> for PgFallibleOperationError<E> {
+    fn from(error: PgOperationError) -> Self {
+        Self::Operation(error)
+    }
+}
+
+impl<E> std::fmt::Debug for PgFallibleOperationError<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        std::fmt::Display::fmt(self, f)
+    }
+}
+
+impl<E> std::fmt::Display for PgFallibleOperationError<E> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Operation(error) => std::fmt::Display::fmt(error, f),
+            Self::Application(_) => f.write_str("PostgreSQL operation callback failed"),
+        }
+    }
+}
+
+impl<E> std::error::Error for PgFallibleOperationError<E> {}

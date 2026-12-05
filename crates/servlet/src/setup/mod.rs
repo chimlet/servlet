@@ -3,7 +3,7 @@
 mod resources;
 
 use crate::{
-    Result, Role,
+    LifecycleStatus, Result, Role,
     task::{self, Shutdown},
 };
 use axum::Router;
@@ -22,6 +22,7 @@ pub(crate) type Factory = Box<dyn FnOnce(SetupContext) -> SetupFuture + Send>;
 /// The context cannot be cloned, and registration closes when setup ends.
 pub struct SetupContext {
     pub(crate) role: Role,
+    pub(crate) status: LifecycleStatus,
     pub(crate) component_name: Option<String>,
     pub(crate) resources: Resources,
     pub(crate) metrics: crate::metrics::Registry,
@@ -30,6 +31,11 @@ pub struct SetupContext {
 }
 
 impl SetupContext {
+    /// Read-only lifecycle information for application state and custom health routes.
+    pub fn status(&self) -> LifecycleStatus {
+        self.status.clone()
+    }
+
     /// The application work selected for this process.
     pub fn role(&self) -> Role {
         self.role

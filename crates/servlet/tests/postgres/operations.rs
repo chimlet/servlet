@@ -4,7 +4,10 @@ use servlet::{
     App, Running,
     ecosystem::tokio,
     metrics::Registry,
-    sql::{PgConfig, PgOperationError, PgOperations, PgReadiness, PgSession, query_scalar},
+    sql::{
+        Connection, Error, PgConfig, PgFallibleOperationError, PgOperationError, PgOperations,
+        PgReadiness, PgSession, query, query_scalar,
+    },
     sync::oneshot,
     time::{Instant, sleep},
 };
@@ -158,6 +161,125 @@ async fn acquisition_uses_remaining_deadline_and_never_invokes_rejected_callback
     acquire_outcome(&metrics, "saturated", "ok", 0);
     drop(first);
     drop(second);
+    stop(running, database).await;
+}
+
+enum WriteError {
+    Forbidden(&'static str),
+    Sql(Error),
+}
+
+impl From<Error> for WriteError {
+    fn from(error: Error) -> Self {
+        Self::Sql(error)
+    }
+}
+
+#[tokio::test]
+#[ignore = "requires isolated PostgreSQL; python3 -B scripts/postgres_test.py"]
+async fn fallible_operation_preserves_application_errors_and_transaction_boundaries() {
+    let (running, database, metrics) = start("scoped-write").await;
+    query(
+        "CREATE TABLE fallible_operation_records
+         (id int PRIMARY KEY, owner_id int NOT NULL, revision int NOT NULL)",
+    )
+    .execute(database.pool())
+    .await
+    .unwrap();
+    query("INSERT INTO fallible_operation_records VALUES (1, 7, 0)")
+        .execute(database.pool())
+        .await
+        .unwrap();
+
+    let operation = database.get("scoped-write").unwrap();
+    let write = |actor: i32| {
+        operation.run_fallible(Instant::now() + Duration::from_secs(1), move |connection| {
+            Box::pin(async move {
+                let mut transaction = connection.begin().await?;
+                let allowed = query_scalar::<_, bool>(
+                    "SELECT owner_id = $1 FROM fallible_operation_records WHERE id = 1 FOR UPDATE",
+                )
+                .bind(actor)
+                .fetch_one(&mut *transaction)
+                .await?;
+                if !allowed {
+                    return Err(WriteError::Forbidden("private-authorization-detail"));
+                }
+                let revision = query_scalar::<_, i32>(
+                    "UPDATE fallible_operation_records
+                     SET revision = revision + 1 WHERE id = 1 RETURNING revision",
+                )
+                .fetch_one(&mut *transaction)
+                .await?;
+                transaction.commit().await?;
+                Ok(revision)
+            })
+        })
+    };
+
+    let denied = write(9).await.unwrap_err();
+    assert!(!format!("{denied:?} {denied}").contains("private-authorization-detail"));
+    assert!(std::error::Error::source(&denied).is_none());
+    assert!(matches!(
+        denied,
+        PgFallibleOperationError::Application(WriteError::Forbidden(
+            "private-authorization-detail"
+        ))
+    ));
+    assert_eq!(write(7).await.unwrap(), 1);
+    let revision: i32 =
+        query_scalar("SELECT revision FROM fallible_operation_records WHERE id = 1")
+            .fetch_one(database.pool())
+            .await
+            .unwrap();
+    assert_eq!(revision, 1);
+
+    let native = operation
+        .run_fallible(Instant::now() + Duration::from_secs(1), |connection| {
+            Box::pin(async move {
+                Ok::<i32, WriteError>(
+                    query_scalar("SELECT secret_column FROM missing_operation_table")
+                        .fetch_one(connection)
+                        .await?,
+                )
+            })
+        })
+        .await
+        .unwrap_err();
+    assert!(!format!("{native:?} {native}").contains("missing_operation_table"));
+    assert!(matches!(
+        native,
+        PgFallibleOperationError::Application(WriteError::Sql(error))
+            if error.as_database_error().is_some()
+    ));
+
+    let expired = operation
+        .run_fallible::<(), WriteError, _>(Instant::now(), |_| {
+            panic!("expired operation invoked callback");
+        })
+        .await;
+    assert!(matches!(
+        expired,
+        Err(PgFallibleOperationError::Operation(
+            PgOperationError::Deadline
+        ))
+    ));
+    database.pool().close().await;
+    let closed = operation
+        .run_fallible::<(), WriteError, _>(Instant::now() + Duration::from_secs(1), |_| {
+            panic!("closed pool invoked callback");
+        })
+        .await;
+    assert!(matches!(
+        closed,
+        Err(PgFallibleOperationError::Operation(
+            PgOperationError::Acquire(_)
+        ))
+    ));
+    outcome(&metrics, "scoped-write", "ok", 1);
+    outcome(&metrics, "scoped-write", "query_error", 2);
+    outcome(&metrics, "scoped-write", "timeout", 1);
+    outcome(&metrics, "scoped-write", "acquire_error", 1);
     stop(running, database).await;
 }
 

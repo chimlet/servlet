@@ -37,6 +37,7 @@ async fn worker_starts_while_application_address_is_occupied() {
         .config(settings)
         .with_role(Role::Worker)
         .get("/application", async || "application")
+        .wrap_http(|_| panic!("worker role has no application listener"))
         .worker("background", |ctx| async move {
             ctx.ready();
             ctx.shutdown().cancelled().await;

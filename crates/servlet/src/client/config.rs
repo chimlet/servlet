@@ -1,7 +1,7 @@
 //! Validated explicit client policy; construction performs no network I/O.
 use super::ClientError;
 use axum::http::HeaderMap;
-use std::time::Duration;
+use std::{sync::Arc, time::Duration};
 
 /// Independent active-operation, queue, time, and byte allowances.
 #[derive(Clone, Copy, Debug)]
@@ -66,13 +66,20 @@ impl ClientLimits {
     }
 }
 
+#[derive(Clone)]
+enum Trust {
+    Platform,
+    Pinned(reqwest::Certificate),
+    WebPki,
+}
+
 /// One explicit HTTP(S) origin, bounded transport policy, and optional credentials.
 #[derive(Clone)]
 pub struct ClientConfig {
     pub(super) origin: url::Url,
     pub(super) limits: ClientLimits,
     pub(super) headers: HeaderMap,
-    root: Option<reqwest::Certificate>,
+    trust: Trust,
     pub(super) gzip: bool,
     #[cfg(feature = "otel")]
     pub(super) trace_context: bool,
@@ -83,7 +90,11 @@ impl std::fmt::Debug for ClientConfig {
             .field("origin", &"[redacted]")
             .field("headers", &"[redacted]")
             .field("limits", &self.limits)
-            .field("explicit_trust_root", &self.root.is_some())
+            .field(
+                "explicit_trust_root",
+                &matches!(self.trust, Trust::Pinned(_)),
+            )
+            .field("webpki_roots", &matches!(self.trust, Trust::WebPki))
             .field("gzip", &self.gzip)
             .finish()
     }
@@ -97,7 +108,7 @@ impl ClientConfig {
             origin: super::target::origin(origin)?,
             limits: ClientLimits::default(),
             headers: HeaderMap::new(),
-            root: None,
+            trust: Trust::Platform,
             gzip: false,
             #[cfg(feature = "otel")]
             trace_context: false,
@@ -115,9 +126,17 @@ impl ClientConfig {
         if pem.is_empty() || pem.len() > 65536 {
             return Err(ClientError::Configuration);
         }
-        self.root =
-            Some(reqwest::Certificate::from_pem(pem).map_err(|_| ClientError::Configuration)?);
+        self.trust = Trust::Pinned(
+            reqwest::Certificate::from_pem(pem).map_err(|_| ClientError::Configuration)?,
+        );
         Ok(self)
+    }
+    /// Use only the bundled WebPKI roots instead of the platform trust store.
+    /// This explicit choice ignores ambient root overrides and still verifies
+    /// certificates and hostnames.
+    pub fn with_webpki_roots(mut self) -> Self {
+        self.trust = Trust::WebPki;
+        self
     }
     /// Add a fixed header, applied only after destination validation. Values are
     /// sensitive in Debug. Headers are bounded to 32 names and 16 KiB total.
@@ -142,14 +161,14 @@ impl ClientConfig {
         self
     }
     pub(super) fn build(&self) -> Result<reqwest::Client, ClientError> {
-        if self.root.is_none()
+        if matches!(self.trust, Trust::Platform)
             && ["SSL_CERT_FILE", "SSL_CERT_DIR"]
                 .iter()
                 .any(|name| std::env::var_os(name).is_some())
         {
             return Err(ClientError::AmbientConfiguration);
         }
-        let mut builder = reqwest::Client::builder()
+        let builder = reqwest::Client::builder()
             .no_proxy()
             .http1_only()
             .redirect(reqwest::redirect::Policy::none())
@@ -163,9 +182,23 @@ impl ClientConfig {
             .no_brotli()
             .no_deflate()
             .no_zstd();
-        if let Some(root) = &self.root {
-            builder = builder.tls_certs_only([root.clone()]);
-        }
+        let builder = match &self.trust {
+            Trust::Platform => builder,
+            Trust::Pinned(root) => builder.tls_certs_only([root.clone()]),
+            Trust::WebPki => {
+                let roots = rustls::RootCertStore::from_iter(
+                    webpki_roots::TLS_SERVER_ROOTS.iter().cloned(),
+                );
+                let config = rustls::ClientConfig::builder_with_provider(Arc::new(
+                    rustls::crypto::ring::default_provider(),
+                ))
+                .with_safe_default_protocol_versions()
+                .map_err(|_| ClientError::Configuration)?
+                .with_root_certificates(roots)
+                .with_no_client_auth();
+                builder.tls_backend_preconfigured(config)
+            }
+        };
         builder.build().map_err(|_| ClientError::Configuration)
     }
 }

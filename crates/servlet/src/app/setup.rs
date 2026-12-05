@@ -35,16 +35,18 @@ impl<S: Clone + Send + Sync + 'static> App<S> {
             ));
         } else {
             let router = self.router;
+            let task_state = self.task_state;
             self.registration.setup = Some(Box::new(move |context| {
                 Box::pin(async move {
                     let state = factory(context).await?;
-                    Ok(router.with_state(state))
+                    Ok(Self::router_with_state(router, task_state, state))
                 })
             }));
         }
         App {
             router: Router::new(),
             registration: self.registration,
+            task_state: None,
         }
     }
 }

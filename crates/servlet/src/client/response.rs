@@ -4,6 +4,7 @@ use axum::{
     body::Bytes,
     http::{HeaderMap, StatusCode},
 };
+use serde::de::DeserializeOwned;
 use tokio::time::{Instant, timeout_at};
 use tracing::Instrument;
 
@@ -133,6 +134,14 @@ impl Response {
         }
         Ok(bytes)
     }
+    /// Read the remaining body within its byte and time allowances and decode JSON.
+    /// The status and headers are available before consuming the body. HTTP error
+    /// responses are decoded in the same way as successful responses.
+    pub async fn json<T: DeserializeOwned>(self) -> Result<T, ClientError> {
+        let bytes = self.bytes().await?;
+        serde_json::from_slice(&bytes).map_err(|_| ClientError::ResponseDecoding)
+    }
+
     fn fail(&mut self, error: ClientError) -> Result<Option<Bytes>, ClientError> {
         self.native.take();
         self.lease.take();

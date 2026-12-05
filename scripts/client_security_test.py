@@ -64,6 +64,8 @@ def main():
         probe("wrong-root", "wrong-root", root="wrong.crt")
         probe("wrong-host", "wrong-host", origin=f"https://127.0.0.1:{tls.port}")
         probe("platform-rejects-private-root", "platform")
+        probe("webpki-rejects-ambient-private-root", "webpki-private-root",
+              extra={"SSL_CERT_FILE": str(work / "ca.crt")})
         for variable in ("SSL_CERT_FILE", "SSL_CERT_DIR"):
             probe("reject-" + variable.lower(), "ambient", extra={variable: str(work / "wrong.crt")})
         probe("explicit-trust-over-ambient", "explicit-over-ambient", extra={"SSL_CERT_FILE": str(work / "wrong.crt"), "SSL_CERT_DIR": str(work)})

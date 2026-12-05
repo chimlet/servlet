@@ -1,5 +1,6 @@
 //! Socket write-idle enforcement even when Hyper stops polling a response body.
 
+use super::exchange::TransferDeadline;
 use axum::body::{Body, Bytes};
 use http_body::{Body as HttpBody, Frame, SizeHint};
 use std::{
@@ -19,16 +20,23 @@ use tokio::{
 pub(super) enum TransferState {
     #[default]
     Idle,
-    Producing(Instant),
+    Producing(TransferDeadline),
     // The body is finished, but Hyper can still have headers or frames to write.
-    Buffered(Instant),
+    Buffered(TransferDeadline),
 }
 
 impl TransferState {
     pub(super) fn deadline(self) -> Option<Instant> {
         match self {
             Self::Idle => None,
-            Self::Producing(deadline) | Self::Buffered(deadline) => Some(deadline),
+            Self::Producing(limits) | Self::Buffered(limits) => Some(limits.0),
+        }
+    }
+
+    fn idle_timeout(self) -> Option<Duration> {
+        match self {
+            Self::Idle => None,
+            Self::Producing(limits) | Self::Buffered(limits) => Some(limits.1),
         }
     }
 
@@ -45,12 +53,12 @@ pub(super) struct TransferBody {
 impl TransferBody {
     pub(super) fn new(
         inner: Body,
-        deadline: Instant,
+        limits: TransferDeadline,
         transfer: watch::Sender<TransferState>,
     ) -> Self {
         transfer.send_modify(|state| {
             debug_assert!(matches!(state, TransferState::Idle));
-            *state = TransferState::Producing(deadline);
+            *state = TransferState::Producing(limits);
         });
         Self { inner, transfer }
     }
@@ -81,10 +89,10 @@ impl Drop for TransferBody {
         // Hyper no longer needs the body, even if the response forbids a body.
         // Its headers and frames can still be buffered until the next flush.
         self.transfer.send_modify(|state| {
-            let TransferState::Producing(deadline) = *state else {
+            let TransferState::Producing(limits) = *state else {
                 unreachable!("response body must own the current transfer");
             };
-            *state = TransferState::Buffered(deadline);
+            *state = TransferState::Buffered(limits);
         });
     }
 }
@@ -145,7 +153,12 @@ impl<T> Transport<T> {
         }
         if !self.blocked {
             self.blocked = true;
-            self.timer.as_mut().reset(Instant::now() + self.timeout);
+            let idle = self
+                .transfer
+                .borrow()
+                .idle_timeout()
+                .unwrap_or(self.timeout);
+            self.timer.as_mut().reset(Instant::now() + idle);
         }
         if self.timer.as_mut().poll(cx).is_ready() {
             let result = Poll::Ready(Err(io::Error::new(

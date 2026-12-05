@@ -16,6 +16,30 @@ impl Client {
     pub fn get(&self, path: &str) -> Result<Request, ClientError> {
         self.request(reqwest::Method::GET, path)
     }
+    /// Prepare a HEAD to an absolute path in the approved origin.
+    pub fn head(&self, path: &str) -> Result<Request, ClientError> {
+        self.request(reqwest::Method::HEAD, path)
+    }
+    /// Prepare a POST to an absolute path in the approved origin.
+    pub fn post(&self, path: &str) -> Result<Request, ClientError> {
+        self.request(reqwest::Method::POST, path)
+    }
+    /// Prepare a PUT to an absolute path in the approved origin.
+    pub fn put(&self, path: &str) -> Result<Request, ClientError> {
+        self.request(reqwest::Method::PUT, path)
+    }
+    /// Prepare a PATCH to an absolute path in the approved origin.
+    pub fn patch(&self, path: &str) -> Result<Request, ClientError> {
+        self.request(reqwest::Method::PATCH, path)
+    }
+    /// Prepare a DELETE to an absolute path in the approved origin.
+    pub fn delete(&self, path: &str) -> Result<Request, ClientError> {
+        self.request(reqwest::Method::DELETE, path)
+    }
+    /// Prepare a OPTIONS to an absolute path in the approved origin.
+    pub fn options(&self, path: &str) -> Result<Request, ClientError> {
+        self.request(reqwest::Method::OPTIONS, path)
+    }
     /// Clone the native transport without configured credential headers.
     ///
     /// This explicit escape hatch bypasses managed destination, capacity, total

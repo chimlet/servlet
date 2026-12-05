@@ -4,7 +4,7 @@ use serde_json::Value;
 use servlet::{
     App,
     ecosystem::{
-        axum::body::to_bytes,
+        axum::{body::to_bytes, extract::MatchedPath},
         recourse::{
             catalog::{Catalog, CatalogSpec, CodeNumber},
             diagnostic::{DiagnosticType, NoEvidence},
@@ -18,10 +18,10 @@ use servlet::{
         zlid::{Family, ZLID},
     },
     web::{
-        Body, Router,
-        http::{HeaderName, Request, StatusCode},
+        Body, Router, State,
+        http::{HeaderName, Request, StatusCode, header::ALLOW},
         routing::get as route_get,
-        with_recourse,
+        with_recourse, with_recourse_service,
     },
 };
 
@@ -229,6 +229,81 @@ async fn runtime_rejection_keeps_servlet_problem_shape() {
     assert_eq!(body["code"], "body_too_large");
     assert_eq!(body["request_id"], id);
     assert!(body.get("instance").is_none());
+
+    running.handle().shutdown();
+    running.wait().await.unwrap();
+}
+
+#[tokio::test]
+async fn outer_boundary_preserves_final_routing_and_servlet_correlation() {
+    let routes = Router::new()
+        .route(
+            "/bound/{id}",
+            route_get(|State(text): State<String>, path: MatchedPath| async move {
+                format!("{text} {}", path.as_str())
+            }),
+        )
+        .route("/missing", route_get(missing))
+        .route(
+            "/custom",
+            route_get(|| async { "get" }).fallback(|| async {
+                (StatusCode::METHOD_NOT_ALLOWED, [(ALLOW, "HEAD")], "custom")
+            }),
+        );
+    let native = routes
+        .clone()
+        .with_state("unused".into())
+        .oneshot(
+            Request::builder()
+                .method("PUT")
+                .uri("/bound/1")
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(native.status(), StatusCode::METHOD_NOT_ALLOWED);
+
+    let running = App::new("outer-boundary")
+        .config(config())
+        .http(routes)
+        .setup(|_| async { Ok(String::from("bound state")) })
+        .wrap_http(|router| Ok(with_recourse_service(router, recourse_builder())?))
+        .start()
+        .await
+        .unwrap();
+    let address = running.local_addr().unwrap();
+    assert!(
+        get(address, "/bound/2")
+            .await
+            .ends_with("bound state /bound/{id}")
+    );
+    let response = request(
+        address,
+        "PUT /bound/1 HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(response.starts_with("HTTP/1.1 405"));
+    assert_eq!(header(&response, "allow"), native.headers()[ALLOW]);
+    let response = request(
+        address,
+        "PUT /custom HTTP/1.1\r\nHost: localhost\r\nConnection: close\r\n\r\n",
+    )
+    .await;
+    assert!(response.starts_with("HTTP/1.1 405"));
+    assert_eq!(header(&response, "allow"), "HEAD");
+    assert!(response.ends_with("custom"));
+    let response = request(
+        address,
+        concat!(
+            "GET /missing HTTP/1.1\r\nHost: localhost\r\n",
+            "X-Request-Id: client-supplied\r\nConnection: close\r\n\r\n"
+        ),
+    )
+    .await;
+    let (id, body) = problem(&response, StatusCode::NOT_FOUND);
+    assert!(!response.contains("client-supplied"));
+    assert_eq!(body["instance"], format!("/problem-occurrences/{id}"));
 
     running.handle().shutdown();
     running.wait().await.unwrap();

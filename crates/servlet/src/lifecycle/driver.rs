@@ -51,28 +51,23 @@ impl Driver {
         let _completion = CompletionGuard(self.shared.clone());
         let mut failures = Vec::new();
         match self.initialize().await {
-            Ok(mut listener) => {
-                if let Err(failure) = self.run_setup(&mut listener).await {
-                    self.tasks.abort_all();
-                    failures.extend(failure);
-                } else if let Err(failure) = self.workers_ready(&mut listener).await {
-                    failures.extend(failure);
-                } else if self.shared.begin_running() {
-                    let address = listener
+            Ok(mut listeners) => match self.prepare_to_serve(&mut listeners).await {
+                Ok(http) if self.shared.begin_running() => {
+                    let address = listeners
                         .application
                         .as_ref()
                         .and_then(|listener| listener.local_addr().ok());
                     if let Some(ready) = self.ready.take() {
                         let _ = ready.send(address);
                     }
-                    failures.extend(self.serve(listener).await);
-                } else {
-                    failures.push(Failure {
-                        component: "startup".into(),
-                        kind: FailureKind::StartupCancelled,
-                    });
+                    failures.extend(self.serve(listeners, http).await);
                 }
-            }
+                Ok(_) => failures.push(Failure {
+                    component: "startup".into(),
+                    kind: FailureKind::StartupCancelled,
+                }),
+                Err(failure) => failures.extend(failure),
+            },
             Err(error) => failures.extend(error.into_failures("startup")),
         }
         self.shared.app_metrics.seal();
@@ -141,6 +136,20 @@ impl Driver {
         self.bind_listeners().await
     }
 
+    async fn prepare_to_serve(
+        &mut self,
+        listeners: &mut super::listeners::Listeners,
+    ) -> std::result::Result<crate::web::HttpState, Vec<Failure>> {
+        if let Err(failure) = self.run_setup(listeners).await {
+            self.tasks.abort_all();
+            return Err(failure);
+        }
+        self.ensure_starting()?;
+        let http = self.prepare_http()?;
+        self.workers_ready(listeners).await?;
+        Ok(http)
+    }
+
     async fn workers_ready(
         &mut self,
         listeners: &mut super::listeners::Listeners,
@@ -158,6 +167,7 @@ impl Driver {
             .map(|worker| worker.name.clone())
             .collect();
         let (ready, mut receiver) = mpsc::channel(pending.len().max(1));
+        self.ensure_starting()?;
         for worker in self.registration.workers.drain(..) {
             tracing::info!(worker = %worker.name, "worker starting");
             let context = WorkerContext::new(
@@ -190,13 +200,21 @@ impl Driver {
                 }
             }
         }
-        if Instant::now() >= deadline {
-            return Err(vec![Failure {
-                component: "startup".into(),
-                kind: FailureKind::StartupTimeout,
-            }]);
-        }
-        Ok(())
+        self.ensure_starting()
+    }
+
+    fn ensure_starting(&self) -> std::result::Result<(), Vec<Failure>> {
+        let kind = if self.shared.shutdown.is_cancelled() {
+            FailureKind::StartupCancelled
+        } else if Instant::now() >= self.startup_deadline() {
+            FailureKind::StartupTimeout
+        } else {
+            return Ok(());
+        };
+        Err(vec![Failure {
+            component: "startup".into(),
+            kind,
+        }])
     }
 
     pub(super) fn shutdown_config(&self) -> AppConfig {
@@ -210,6 +228,58 @@ impl Driver {
             self.registration.config.clone()
         } else {
             AppConfig::default()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{
+        sync::atomic::{AtomicBool, Ordering},
+        time::Duration,
+    };
+
+    #[tokio::test]
+    async fn a_late_wrapper_cannot_dispatch_workers_after_cancellation_or_timeout() {
+        for kind in [FailureKind::StartupCancelled, FailureKind::StartupTimeout] {
+            let shared = Shared::new("wrapper-startup".into());
+            let wrapper_shared = shared.clone();
+            let ran = Arc::new(AtomicBool::new(false));
+            let wrapper_ran = ran.clone();
+            let cancel = kind == FailureKind::StartupCancelled;
+            let startup_timeout = Duration::from_millis(100);
+            let app = crate::App::new("wrapper-startup")
+                .config(AppConfig {
+                    bind: "127.0.0.1:0".parse().unwrap(),
+                    startup_timeout,
+                    ..AppConfig::default()
+                })
+                .get("/", || async { "application" })
+                .worker("worker", |_| async {
+                    unreachable!("startup already ended")
+                })
+                .wrap_http(move |router| {
+                    wrapper_ran.store(true, Ordering::SeqCst);
+                    if cancel {
+                        wrapper_shared.request_shutdown();
+                    } else {
+                        std::thread::sleep(startup_timeout);
+                    }
+                    Ok(router)
+                });
+            let (ready, _receiver) = oneshot::channel();
+            let mut driver = Driver::new(app.registration, app.router, shared, ready);
+            let mut listeners = driver.bind_listeners().await.unwrap();
+            driver.started_at = Instant::now();
+
+            let failures = driver.prepare_to_serve(&mut listeners).await.err().unwrap();
+            assert!(ran.load(Ordering::SeqCst));
+            assert!(driver.tasks.is_empty());
+            assert_eq!(driver.registration.workers.len(), 1);
+            assert_eq!(failures.len(), 1);
+            assert_eq!(failures[0].component, "startup");
+            assert_eq!(failures[0].kind, kind);
         }
     }
 }

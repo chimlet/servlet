@@ -12,7 +12,7 @@ authors.workspace = true
 [features]
 default = []
 recourse = ["dep:recourse", "dep:recourse-axum"]
-client = ["dep:reqwest", "dep:url", "reqwest/stream", "tokio-util/io", "dep:async-compression", "dep:futures-util"]
+client = ["dep:reqwest", "dep:url", "reqwest/stream", "tokio-util/io", "dep:async-compression", "dep:futures-util", "dep:base64", "dep:serde_json", "dep:serde_urlencoded", "dep:rustls", "dep:webpki-roots"]
 postgres = ["dep:sqlx", "dep:url", "dep:percent-encoding"]
 otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:tracing-opentelemetry", "dep:opentelemetry-otlp", "dep:opentelemetry-http", "dep:reqwest", "dep:async-trait", "dep:prost", "dep:opentelemetry-proto"]
 
@@ -31,12 +31,17 @@ opentelemetry-proto = { workspace = true, optional = true }
 opentelemetry-otlp = { workspace = true, optional = true }
 opentelemetry-http = { workspace = true, optional = true }
 reqwest = { workspace = true, optional = true }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"], optional = true }
+webpki-roots = { version = "1", optional = true }
 async-trait = { workspace = true, optional = true }
 opentelemetry = { workspace = true, optional = true }
 opentelemetry_sdk = { workspace = true, optional = true }
 tracing-opentelemetry = { workspace = true, optional = true }
 libc.workspace = true
 serde.workspace = true
+base64 = { version = "0.23", optional = true }
+serde_json = { workspace = true, optional = true }
+serde_urlencoded = { version = "0.7.1", optional = true }
 tracing.workspace = true
 tracing-subscriber.workspace = true
 axum.workspace = true

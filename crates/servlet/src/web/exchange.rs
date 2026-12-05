@@ -1,6 +1,12 @@
 //! Global admission and per-exchange budgets surround the complete router.
 
-use super::{Problem, REQUEST_ID_HEADER, RequestId, body::ExchangeBody, idle::IdleBody};
+use super::{
+    REQUEST_ID_HEADER, RejectionFormatter, RequestId,
+    body::ExchangeBody,
+    idle::IdleBody,
+    problem::rejection_response,
+    streaming::{StreamAdmission, StreamingGroup},
+};
 use crate::{
     AppConfig,
     lifecycle::Shared,
@@ -23,15 +29,20 @@ use tracing::Instrument;
 // Fixed grace for transmitting a timeout problem, anchored to the original deadline.
 const TIMEOUT_WRITE_ALLOWANCE: Duration = Duration::from_millis(250);
 
+pub(crate) type HttpWrapper =
+    Box<dyn FnOnce(Router) -> Result<Router, crate::task::BoxError> + Send>;
+
 pub(crate) struct HttpState {
     router: Router,
     pub shared: Arc<Shared>,
     capacity: Arc<Semaphore>,
+    streaming: Vec<StreamAdmission>,
     body_limit: usize,
     pub timeout: Duration,
     pub header_timeout: Duration,
     pub idle: Duration,
     admin: bool,
+    rejection_formatter: Option<RejectionFormatter>,
 }
 impl HttpState {
     pub(crate) fn new(router: Router, shared: Arc<Shared>, config: &AppConfig) -> Self {
@@ -43,13 +54,33 @@ impl HttpState {
                 .layer(axum::middleware::from_fn(super::context::route)),
             shared,
             capacity: Arc::new(Semaphore::new(config.max_in_flight)),
+            streaming: Vec::new(),
             body_limit: config.request_body_limit,
             timeout: config.request_timeout,
             header_timeout: config.header_timeout,
             idle: config.body_idle_timeout,
             admin: false,
+            rejection_formatter: None,
         }
     }
+    pub(crate) fn wrap_router(&mut self, wrap: HttpWrapper) -> Result<(), crate::task::BoxError> {
+        self.router = wrap(std::mem::take(&mut self.router))?;
+        Ok(())
+    }
+
+    pub(crate) fn with_rejection_formatter(
+        mut self,
+        formatter: Option<RejectionFormatter>,
+    ) -> Self {
+        self.rejection_formatter = formatter;
+        self
+    }
+
+    pub(crate) fn with_streaming(mut self, groups: Vec<StreamingGroup>) -> Self {
+        self.streaming = groups.into_iter().map(StreamAdmission::new).collect();
+        self
+    }
+
     pub(crate) fn administrative(router: Router, shared: Arc<Shared>) -> Self {
         let config = AppConfig {
             max_in_flight: 8,
@@ -94,6 +125,9 @@ impl HttpState {
             let _ = span.set_parent(parent);
         }
         request.extensions_mut().insert(id.clone());
+        request
+            .extensions_mut()
+            .insert(super::context::RequestSpan(span.clone()));
         let response = self
             .admit(request.map(Body::new), &id, outcome)
             .instrument(span.clone())
@@ -132,7 +166,16 @@ impl HttpState {
         if !self.admin && !self.shared.admitting() {
             return self.reject(StatusCode::SERVICE_UNAVAILABLE, "shutting_down", id);
         }
-        let Ok(permit) = self.capacity.clone().try_acquire_owned() else {
+        let stream = self
+            .streaming
+            .iter()
+            .find(|stream| stream.group.contains(request.uri().path()));
+        let (capacity, timeout, idle) =
+            stream.map_or((&self.capacity, self.timeout, self.idle), |stream| {
+                let policy = stream.group.policy;
+                (&stream.capacity, policy.max_duration, policy.idle_timeout)
+            });
+        let Ok(permit) = capacity.clone().try_acquire_owned() else {
             return self.reject(StatusCode::SERVICE_UNAVAILABLE, "overloaded", id);
         };
         if !self.admin && !self.shared.admitting() {
@@ -141,7 +184,7 @@ impl HttpState {
         let observation = (!self.admin).then(|| self.shared.metrics.begin());
         *outcome.lock().unwrap_or_else(|e| e.into_inner()) =
             observation.as_ref().map(|value| value.token());
-        let deadline = Instant::now() + self.timeout;
+        let deadline = Instant::now() + timeout;
         request
             .extensions_mut()
             .insert(super::RequestDeadline(deadline));
@@ -162,7 +205,7 @@ impl HttpState {
         } else {
             let request = request.map(|body| {
                 Body::new(Limited::new(
-                    IdleBody::new(body, self.idle)
+                    IdleBody::new(body, idle)
                         .observe(observation.as_ref().map(|value| value.token())),
                     self.body_limit,
                 ))
@@ -181,22 +224,27 @@ impl HttpState {
                 }
             }
         };
-        self.finalize(response, permit, observation, transfer_deadline)
+        self.finalize(
+            response,
+            permit,
+            observation,
+            TransferDeadline(transfer_deadline, idle),
+        )
     }
     fn finalize(
         &self,
         response: Response<Body>,
         permit: OwnedSemaphorePermit,
         observation: Option<Exchange>,
-        deadline: Instant,
+        transfer: TransferDeadline,
     ) -> Response<Body> {
         let (mut parts, body) = response.into_parts();
-        parts.extensions.insert(TransferDeadline(deadline));
+        parts.extensions.insert(transfer);
         // A pipelined response can wait for the previous flush before Hyper polls it.
         let body = ExchangeBody::new(
-            Body::new(IdleBody::on_first_poll(body, self.idle)),
+            Body::new(IdleBody::on_first_poll(body, transfer.1)),
             permit,
-            deadline,
+            transfer.0,
         );
         let body = if let Some(observation) = observation {
             Body::new(super::observed::ObservedBody::new(
@@ -225,7 +273,7 @@ impl HttpState {
         );
         response
             .extensions_mut()
-            .insert(TransferDeadline(Instant::now() + self.idle));
+            .insert(TransferDeadline(Instant::now() + self.idle, self.idle));
         response
     }
     fn reject(&self, status: StatusCode, code: &'static str, id: &RequestId) -> Response<Body> {
@@ -234,12 +282,12 @@ impl HttpState {
                 .metrics
                 .rejected(matches!(code, "overloaded" | "shutting_down"));
         }
-        Problem::response(status, code, id)
+        rejection_response(status, code, id, self.rejection_formatter.as_ref())
     }
 }
 
 #[derive(Clone, Copy)]
-pub(super) struct TransferDeadline(pub Instant);
+pub(super) struct TransferDeadline(pub Instant, pub Duration);
 
 #[cfg(test)]
 #[path = "exchange_test.rs"]

@@ -9,7 +9,7 @@ mod shared;
 mod shutdown;
 mod startup;
 
-pub use running::{AppHandle, Running};
+pub use running::{AppHandle, LifecycleStatus, Running};
 pub use shared::Phase;
 pub(crate) use shared::Shared;
 pub(crate) use startup::{launch, start};

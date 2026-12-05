@@ -51,14 +51,17 @@ impl Outcome {
             ClientError::Deadline => Self::Deadline,
             ClientError::ConnectTimeout => Self::ConnectTimeout,
             ClientError::ReadTimeout => Self::ReadTimeout,
-            ClientError::Transport => Self::Transport,
+            ClientError::ConnectFailed | ClientError::Transport | ClientError::ResponseDecoding => {
+                Self::Transport
+            }
             ClientError::ResponseTooLarge => Self::ResponseTooLarge,
             ClientError::Closed => Self::Closed,
             ClientError::Configuration
             | ClientError::AmbientConfiguration
             | ClientError::Registration
             | ClientError::Destination
-            | ClientError::RequestTooLarge => Self::InvalidRequest,
+            | ClientError::RequestTooLarge
+            | ClientError::RequestEncoding => Self::InvalidRequest,
         }
     }
 }

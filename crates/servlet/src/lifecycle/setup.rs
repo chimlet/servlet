@@ -25,6 +25,9 @@ impl Driver {
         }
         let context = SetupContext {
             role: self.registration.role,
+            status: crate::LifecycleStatus {
+                shared: self.shared.clone(),
+            },
             component_name: self.registration.component_name.clone(),
             resources: self.resources.clone(),
             metrics: self.shared.app_metrics.clone(),

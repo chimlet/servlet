@@ -9,6 +9,7 @@ use axum::{
 };
 use recourse::catalog::CatalogSpec;
 use recourse_axum::{LayerBuildError, RecourseLayerBuilder};
+use tower::Layer;
 
 use super::{REQUEST_ID_HEADER, RequestId};
 
@@ -31,6 +32,27 @@ where
         .build()?;
     Ok(router
         .layer(layer)
+        .layer(middleware::from_fn(trust_request_id)))
+}
+
+/// Wrap the router as a service so Recourse can inspect its final response.
+///
+/// Apply this to the complete state-bound router, for example through
+/// [`crate::App::wrap_http`]. The layer can see native routing headers such
+/// as `Allow`, which Axum adds after route middleware returns. Request IDs
+/// follow the same trust rules as [`with_recourse`].
+pub fn with_recourse_service<C>(
+    router: Router,
+    builder: RecourseLayerBuilder<C>,
+) -> Result<Router, LayerBuildError>
+where
+    C: CatalogSpec,
+{
+    let layer = builder
+        .request_id_header(HeaderName::from_static(REQUEST_ID_HEADER))
+        .build()?;
+    Ok(Router::new()
+        .fallback_service(layer.layer(router))
         .layer(middleware::from_fn(trust_request_id)))
 }
 

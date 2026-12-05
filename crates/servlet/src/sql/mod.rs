@@ -11,6 +11,7 @@ mod config;
 mod endpoint;
 mod error;
 mod lease;
+mod listener;
 mod managed;
 mod metrics;
 mod operation_error;
@@ -22,7 +23,8 @@ mod session;
 
 pub use config::{PgConfig, PgLimits, PgReadiness, PgTls};
 pub use error::PgError;
-pub use operation_error::PgOperationError;
+pub use listener::{PgListenEvent, PgNotifications};
+pub use operation_error::{PgFallibleOperationError, PgOperationError};
 pub use operations::{OperationFuture, PgOperation, PgOperations};
 pub use session::PgSession;
 pub use sqlx::{

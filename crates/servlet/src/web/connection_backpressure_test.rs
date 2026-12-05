@@ -143,3 +143,57 @@ async fn buffered_response_timeout_does_not_mark_a_later_handler_timed_out() {
         "{metrics}"
     );
 }
+
+#[tokio::test(start_paused = true)]
+async fn streaming_socket_backpressure_uses_its_own_absolute_and_idle_cutoffs() {
+    use crate::web::{StreamPolicy, StreamingGroup};
+
+    let config = AppConfig {
+        request_timeout: Duration::from_secs(1),
+        body_idle_timeout: Duration::from_secs(10),
+        ..AppConfig::default()
+    };
+    for (path, lifetime, idle, expected) in [
+        ("/normal", 5, 8, 1),
+        ("/stream", 5, 8, 5),
+        ("/stream", 9, 3, 3),
+    ] {
+        let shared = Shared::new("stream-backpressure".into());
+        shared.begin_running();
+        let policy = StreamPolicy {
+            max_in_flight: 1,
+            max_duration: Duration::from_secs(lifetime),
+            idle_timeout: Duration::from_secs(idle),
+        };
+        let router = Router::new()
+            .route("/stream", get(|| async { "stream" }))
+            .route("/normal", get(|| async { "normal" }));
+        let state = Arc::new(
+            HttpState::new(router, shared.clone(), &config)
+                .with_streaming(vec![StreamingGroup::new("/stream", policy).unwrap()]),
+        );
+        let (mut client, server) = duplex(1);
+        let connection = tokio::spawn(drive(server, "127.0.0.1:1".parse().unwrap(), state));
+        let began = Instant::now();
+        client
+            .write_all(format!("GET {path} HTTP/1.1\r\nHost: test\r\n\r\n").as_bytes())
+            .await
+            .unwrap();
+        assert_eq!(client.read_u8().await.unwrap(), b'H');
+        tokio::task::yield_now().await;
+        let cutoff = began + Duration::from_secs(expected);
+        advance(cutoff - Instant::now() - Duration::from_millis(1)).await;
+        tokio::task::yield_now().await;
+        assert!(
+            !connection.is_finished(),
+            "{path} stopped before its cutoff"
+        );
+        advance(Duration::from_millis(1)).await;
+        connection.await.unwrap().unwrap();
+        assert_eq!(
+            Instant::now(),
+            cutoff,
+            "{path} used the wrong transfer budget"
+        );
+    }
+}

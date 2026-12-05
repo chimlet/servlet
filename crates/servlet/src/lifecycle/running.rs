@@ -8,6 +8,29 @@ use crate::{Error, Failure, FailureKind, Result};
 
 use super::{Phase, Shared};
 
+/// Read-only lifecycle information, available even before startup completes.
+#[derive(Clone)]
+pub struct LifecycleStatus {
+    pub(crate) shared: Arc<Shared>,
+}
+
+impl LifecycleStatus {
+    /// The coordinator's current phase.
+    pub fn phase(&self) -> Phase {
+        self.shared.phase()
+    }
+
+    /// Whether startup completed, cached readiness checks pass, and admission is open.
+    pub fn is_ready(&self) -> bool {
+        self.shared.ready()
+    }
+
+    /// Wait for coordinator completion.
+    pub async fn stopped(&self) {
+        self.shared.stopped().await;
+    }
+}
+
 /// A cloneable request/observation handle; it does not own application lifetime.
 #[derive(Clone)]
 pub struct AppHandle {
@@ -16,6 +39,13 @@ pub struct AppHandle {
 }
 
 impl AppHandle {
+    /// Obtain lifecycle information that can be shared without shutdown authority.
+    pub fn status(&self) -> LifecycleStatus {
+        LifecycleStatus {
+            shared: self.shared.clone(),
+        }
+    }
+
     /// Close admission and request cooperative shutdown, idempotently.
     pub fn shutdown(&self) {
         self.shared.request_shutdown();

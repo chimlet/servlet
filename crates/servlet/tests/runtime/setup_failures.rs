@@ -204,3 +204,44 @@ async fn managed_cleanup_uses_only_the_remaining_shutdown_budget() {
         );
     }
 }
+
+#[tokio::test]
+async fn http_wrapper_startup_failure_rolls_back_before_workers_start() {
+    for panic_wrapper in [false, true] {
+        let closed = Arc::new(AtomicBool::new(false));
+        let observe = closed.clone();
+        let error = App::<()>::new("failing-http-wrapper")
+            .config(config())
+            .get("/", async || "application")
+            .worker("worker", |_| async {
+                panic!("worker started during failed startup")
+            })
+            .setup(move |mut ctx| async move {
+                ctx.cleanup("resource", move || async move {
+                    observe.store(true, Ordering::SeqCst);
+                    Ok(())
+                })?;
+                Ok(())
+            })
+            .wrap_http(move |_| {
+                assert!(!panic_wrapper, "wrapper panicked");
+                Err(std::io::Error::other("wrapper failed").into())
+            })
+            .start()
+            .await
+            .err()
+            .unwrap();
+        assert!(closed.load(Ordering::SeqCst));
+        let observed = failures(error);
+        assert_eq!(observed.len(), 1);
+        assert_eq!(observed[0].component, "http wrapper");
+        assert_eq!(
+            observed[0].kind,
+            if panic_wrapper {
+                FailureKind::Panicked
+            } else {
+                FailureKind::Error("wrapper failed".into())
+            }
+        );
+    }
+}

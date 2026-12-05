@@ -31,9 +31,13 @@ async fn security_probe() {
         .unwrap()
         .with_header("authorization", "Bearer private-client-token")
         .unwrap();
-    if !matches!(mode.as_str(), "platform" | "ambient") {
-        let pem = std::fs::read(std::env::var("SERVLET_CLIENT_ROOT").unwrap()).unwrap();
-        config = config.with_root_certificate(&pem).unwrap();
+    match mode.as_str() {
+        "platform" | "ambient" => {}
+        "webpki-private-root" => config = config.with_webpki_roots(),
+        _ => {
+            let pem = std::fs::read(std::env::var("SERVLET_CLIENT_ROOT").unwrap()).unwrap();
+            config = config.with_root_certificate(&pem).unwrap();
+        }
     }
     let (send, receive) = oneshot::channel();
     let ambient = mode == "ambient";
@@ -69,9 +73,10 @@ async fn security_probe() {
         };
         let result = request.send(Instant::now() + Duration::from_secs(6)).await;
         match mode.as_str() {
-            "wrong-root" | "wrong-host" | "platform" | "reset" => {
-                assert_eq!(result.err().unwrap(), ClientError::Transport)
+            "wrong-root" | "wrong-host" | "platform" | "webpki-private-root" => {
+                assert_eq!(result.err().unwrap(), ClientError::ConnectFailed)
             }
+            "reset" => assert_eq!(result.err().unwrap(), ClientError::Transport),
             "handshake-stall" => assert_eq!(result.err().unwrap(), ClientError::ConnectTimeout),
             "trusted" | "explicit-over-ambient" | "proxy" => {
                 assert_eq!(result.unwrap().bytes().await.unwrap(), b"trusted")
@@ -84,7 +89,9 @@ async fn security_probe() {
         assert!(!encoded.contains("servlet_client_requests_total"));
     } else {
         let outcome = match mode.as_str() {
-            "wrong-root" | "wrong-host" | "platform" | "reset" => "transport_error",
+            "wrong-root" | "wrong-host" | "platform" | "webpki-private-root" | "reset" => {
+                "transport_error"
+            }
             "handshake-stall" => "connect_timeout",
             _ => "ok",
         };

@@ -2,6 +2,9 @@
 use super::ClientError;
 use axum::http::{HeaderMap, HeaderName, HeaderValue};
 
+pub(super) const MAX_TARGET_BYTES: usize = 8192;
+pub(super) const MAX_HEADER_VALUE_BYTES: usize = 4096;
+
 pub(super) fn origin(value: &str) -> Result<url::Url, ClientError> {
     if value.len() > 2048 || value.trim() != value || value.chars().any(char::is_control) {
         return Err(ClientError::Configuration);
@@ -21,7 +24,7 @@ pub(super) fn origin(value: &str) -> Result<url::Url, ClientError> {
     Ok(url)
 }
 pub(super) fn resolve(origin: &url::Url, path: &str) -> Result<url::Url, ClientError> {
-    if path.len() > 8192
+    if path.len() > MAX_TARGET_BYTES
         || !path.starts_with('/')
         || path.starts_with("//")
         || path.contains(['\\', '#'])
@@ -54,7 +57,7 @@ pub(super) fn header(headers: &mut HeaderMap, name: &str, value: &str) -> Result
             | "traceparent"
             | "tracestate"
             | "baggage"
-    ) || value.len() > 4096
+    ) || value.len() > MAX_HEADER_VALUE_BYTES
     {
         return Err(ClientError::Configuration);
     }

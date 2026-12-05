@@ -3,6 +3,7 @@
 use std::{collections::HashMap, future::Future, sync::Arc};
 
 use tokio::task::{Id, JoinSet};
+use tracing::{Dispatch, Instrument, dispatcher, instrument::WithSubscriber};
 
 use super::Result;
 use crate::{Failure, FailureKind, lifecycle::Shared};
@@ -30,6 +31,7 @@ pub(crate) struct Completion(std::result::Result<(Id, Finished), tokio::task::Jo
 
 pub(crate) struct Supervisor {
     tasks: JoinSet<Finished>,
+    task_dispatch: Dispatch,
     identities: HashMap<Id, Identity>,
     connections: usize,
     admins: usize,
@@ -41,6 +43,7 @@ impl Supervisor {
     pub(crate) fn new() -> Self {
         Self {
             tasks: JoinSet::new(),
+            task_dispatch: dispatcher::get_default(Clone::clone),
             identities: HashMap::new(),
             connections: 0,
             admins: 0,
@@ -103,13 +106,29 @@ impl Supervisor {
     where
         F: Future<Output = Result> + Send + 'static,
     {
-        let handle = self.tasks.spawn(async move {
+        let application = &shared.name;
+        let task_shared = shared.clone();
+        let observed = async move {
             let result = future.await;
             Finished {
                 result,
-                before_shutdown: !shared.shutdown.is_cancelled(),
+                before_shutdown: !task_shared.shutdown.is_cancelled(),
             }
-        });
+        };
+        let handle = match kind {
+            Kind::Worker | Kind::Cleanup | Kind::Setup => {
+                let span = dispatcher::with_default(
+                    &self.task_dispatch,
+                    || tracing::info_span!("servlet.task", task.name = %name, application = %application),
+                );
+                self.tasks.spawn(
+                    observed
+                        .instrument(span)
+                        .with_subscriber(self.task_dispatch.clone()),
+                )
+            }
+            Kind::Connection | Kind::Admin => self.tasks.spawn(observed),
+        };
         self.identities.insert(handle.id(), Identity { name, kind });
     }
 

@@ -26,21 +26,25 @@ pub(super) fn method(method: &axum::http::Method) -> &'static str {
         _ => "_OTHER",
     }
 }
-pub(super) async fn route(request: Request, next: Next) -> Response {
-    if let Some(path) = request.extensions().get::<MatchedPath>() {
-        tracing::Span::current().record("route", path.as_str());
+#[derive(Clone)]
+pub(super) struct RequestSpan(pub(super) tracing::Span);
+
+pub(super) async fn route(mut request: Request, next: Next) -> Response {
+    if let Some(RequestSpan(span)) = request.extensions_mut().remove()
+        && let Some(path) = request.extensions().get::<MatchedPath>()
+    {
+        span.record("route", path.as_str());
         #[cfg(feature = "otel")]
         {
             use opentelemetry::trace::TraceContextExt;
             use tracing_opentelemetry::OpenTelemetrySpanExt;
-            tracing::Span::current().record("http.route", path.as_str());
+            span.record("http.route", path.as_str());
             let method = match method(request.method()) {
                 "_OTHER" => "HTTP",
                 method => method,
             };
             // The bridge starts on enter and ignores subsequent otel.name records.
-            tracing::Span::current()
-                .context()
+            span.context()
                 .span()
                 .update_name(format!("{} {}", method, path.as_str()));
         }

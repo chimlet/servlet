@@ -58,11 +58,25 @@ Use `App::with_role` to choose what a process runs. For a binary with several na
 
 Services and workers start after setup and call `ctx.ready()` when ready. The configured admin listener stays available in every role. Use `AppConfig::from_env_for_role` when loading settings explicitly.
 
+Register `worker_with_state` and `service_with_state` before `setup` or `state`. A selected task receives a clone of the initialized state. For recurring work, `WorkerContext::poll` handles readiness, waits, shutdown, and optional progress tracking.
+
 ## Health and metrics
 
 The app listens on `127.0.0.1:8080` by default. Set `SERVLET_BIND` to change its address.
 
 Set `SERVLET_ADMIN_BIND=127.0.0.1:9090` for a separate admin listener. It serves `/live`, `/ready`, and Prometheus metrics at `/metrics`.
+
+Use `App::configure` to override selected settings after `SERVLET_*` variables load.
+
+```rust
+let app = servlet::App::<()>::new("example").configure(|config| {
+    config.max_in_flight = 128;
+});
+```
+
+Use `App::config` to supply the entire configuration and bypass automatic environment loading. For explicit environment loading, use `AppConfig::from_env_for_role`.
+
+`SetupContext::status` gives application routes read-only lifecycle and readiness information. For a finite command, use `App::run_once` to run setup and await managed cleanup without opening listeners.
 
 ## Optional features
 
@@ -78,6 +92,24 @@ Open the API reference from the repository root.
 ```sh
 cargo doc --locked -p servlet \
   --all-features --no-deps --open
+```
+
+## Test an HTTP app
+
+Let the OS choose a free port and await startup before sending requests.
+
+```rust
+let mut config = servlet::AppConfig::default();
+config.bind = "127.0.0.1:0".parse()?;
+let running = servlet::App::new("fixture")
+    .config(config)
+    .get("/", || async { "hello" })
+    .start()
+    .await?;
+let address = running.local_addr().expect("fixture listener");
+// Send test requests to address.
+running.handle().shutdown();
+running.wait().await?;
 ```
 
 ## Dependency versions

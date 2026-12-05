@@ -22,6 +22,8 @@ pub enum ClientError {
     Deadline,
     /// Native connection establishment exceeded its configured limit.
     ConnectTimeout,
+    /// Connection setup failed before the HTTP request was sent.
+    ConnectFailed,
     /// Response/header reads or caller-held body progress exceeded the idle limit.
     ReadTimeout,
     /// Native transport/protocol failure, without retaining secret-bearing details.
@@ -30,6 +32,10 @@ pub enum ClientError {
     RequestTooLarge,
     /// Wire or decoded response-body bytes exceeded the configured allowance.
     ResponseTooLarge,
+    /// JSON, form, or query serialization failed.
+    RequestEncoding,
+    /// The complete response could not be decoded as the requested JSON type.
+    ResponseDecoding,
 }
 impl std::fmt::Display for ClientError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -43,15 +49,26 @@ impl std::fmt::Display for ClientError {
             Self::Closed => "HTTP client is closed",
             Self::Deadline => "HTTP client operation deadline expired",
             Self::ConnectTimeout => "HTTP client connection allowance expired",
+            Self::ConnectFailed => "HTTP client connection setup failed",
             Self::ReadTimeout => "HTTP client response progress allowance expired",
             Self::Transport => "HTTP client transport failed",
             Self::RequestTooLarge => "HTTP client request body exceeds its allowance",
             Self::ResponseTooLarge => "HTTP client response body exceeds its allowance",
+            Self::RequestEncoding => "HTTP client could not encode the request",
+            Self::ResponseDecoding => "HTTP client could not decode the response JSON",
         })
     }
 }
 impl std::error::Error for ClientError {}
 impl ClientError {
+    pub(super) fn request_transport(error: reqwest::Error) -> Self {
+        if !error.is_timeout() && error.is_connect() {
+            Self::ConnectFailed
+        } else {
+            Self::transport(error)
+        }
+    }
+
     pub(super) fn transport(error: reqwest::Error) -> Self {
         if error.is_timeout() {
             if error.is_connect() {
