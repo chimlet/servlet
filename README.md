@@ -1,8 +1,35 @@
-# Servlet
+<p align="center">
+  <img src="docs/assets/servlet-banner.png" alt="Servlet">
+</p>
 
-[![CI](https://github.com/chimlet/servlet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/chimlet/servlet/actions/workflows/ci.yml)
+<p align="center">
+  <strong>A Rust server toolkit for Axum and Tokio.</strong><br>
+  Run HTTP APIs and background tasks with readiness checks and graceful shutdown.
+</p>
 
-Servlet runs Axum routes and supervises background tasks on Tokio. Tasks and readiness checks gate startup. On shutdown, it drains in-flight requests.
+<p align="center">
+  <a href="https://docs.rs/servlet">API docs</a> ·
+  <a href="https://crates.io/crates/servlet">crates.io</a> ·
+  <a href="https://github.com/chimlet/servlet/releases">Releases</a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/chimlet/servlet/actions/workflows/ci.yml">
+    <img src="https://github.com/chimlet/servlet/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status">
+  </a>
+</p>
+
+## Quick start
+
+Create a project with Rust 1.97 or later.
+
+```sh
+cargo new hello-servlet
+cd hello-servlet
+cargo add servlet@1.1.0
+```
+
+Save this as `src/main.rs`.
 
 ```rust
 use servlet::{App, Result};
@@ -16,24 +43,14 @@ async fn main() -> Result<()> {
 }
 ```
 
-Pass an existing router to `App::http`.
-
-## Run the example
-
-Create a project with Rust 1.97 or later.
-
-```sh
-cargo new hello-servlet
-cd hello-servlet
-cargo add servlet@1.1.0
-```
-
-Save the example as `src/main.rs` and start it with `cargo run`. Call the route from another terminal.
+Start the server with `cargo run`, then call it from another terminal.
 
 ```console
 $ curl http://127.0.0.1:8080/
 hello
 ```
+
+Use `App::http` to pass in an existing Axum router.
 
 ## Roles and components
 
