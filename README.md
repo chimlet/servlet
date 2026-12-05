@@ -13,12 +13,6 @@
   <a href="https://github.com/chimlet/servlet/releases">Releases</a>
 </p>
 
-<p align="center">
-  <a href="https://github.com/chimlet/servlet/actions/workflows/ci.yml">
-    <img src="https://github.com/chimlet/servlet/actions/workflows/ci.yml/badge.svg?branch=main" alt="CI status">
-  </a>
-</p>
-
 ## Quick start
 
 Create a project with Rust 1.97 or later.
@@ -88,7 +82,7 @@ cargo doc --locked -p servlet \
 
 ## Dependency versions
 
-Servlet 1.1.0 declares these requirements in its manifest. The release lockfile records the exact versions tested. [Cargo.lock at v1.1.0](https://github.com/chimlet/servlet/blob/v1.1.0/Cargo.lock)
+Servlet 1.1.0 declares these requirements in its manifest. The release lockfile records the exact versions tested.
 
 | Crate | Cargo requirement | Tested version |
 | --- | --- | --- |
@@ -108,8 +102,6 @@ Servlet 1.1.0 declares these requirements in its manifest. The release lockfile 
 | `recourse-axum` | `=0.0.1-rc.3` | `0.0.1-rc.3` |
 | `zlid` | `=0.0.1-rc.4` | `0.0.1-rc.4` |
 
-**Applications can update Tokio independently.** Servlet allows Tokio `>=1.53.3, <2.0.0`. Run `cargo update -p tokio` in your application to update its lockfile within the project's dependency requirements. `servlet::ecosystem::tokio` re-exports the Tokio types Servlet uses. [Cargo dependency resolution](https://doc.rust-lang.org/cargo/reference/resolver.html#version-requirements)
+## License
 
-Servlet updates its workspace lockfile with Cargo and validates the new resolution in CI. Changing a published requirement takes a new Servlet release. SQLx is pinned for pool recycling, and the macro crate is pinned to the matching Servlet release.
-
-Licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).
