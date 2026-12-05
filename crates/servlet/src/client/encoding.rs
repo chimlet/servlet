@@ -1,7 +1,9 @@
-//! Safe serialization errors with bounded JSON request buffering.
+//! Bounded request serialization and redacted errors.
 use super::ClientError;
 use serde::Serialize;
 use std::io::{self, Write};
+
+mod form;
 
 pub(super) fn json<T: Serialize + ?Sized>(value: &T, limit: usize) -> Result<Vec<u8>, ClientError> {
     let mut writer = LimitedBody {
@@ -19,8 +21,11 @@ pub(super) fn json<T: Serialize + ?Sized>(value: &T, limit: usize) -> Result<Vec
     }
 }
 
-pub(super) fn form<T: Serialize + ?Sized>(value: &T) -> Result<String, ClientError> {
-    serde_urlencoded::to_string(value).map_err(|_| ClientError::RequestEncoding)
+pub(super) fn form<T: Serialize + ?Sized>(value: &T, limit: usize) -> Result<String, ClientError> {
+    form::encode(value, limit).map_err(|error| match error {
+        form::Error::Limit => ClientError::RequestTooLarge,
+        form::Error::Invalid => ClientError::RequestEncoding,
+    })
 }
 
 struct LimitedBody {

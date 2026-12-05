@@ -6,8 +6,9 @@ use servlet::{
     ecosystem::tokio,
     io::{AsyncReadExt, AsyncWriteExt},
     net::{TcpListener, TcpStream},
+    serde::{Serialize, Serializer, ser::SerializeSeq},
 };
-use std::error::Error;
+use std::{cell::Cell, error::Error};
 
 #[tokio::test]
 async fn form_and_query_keep_existing_fields_status_and_authorization() {
@@ -148,6 +149,107 @@ async fn encoded_helpers_keep_bounds_and_sanitize_encoding_failures() {
     let error = response.json::<u32>().await.unwrap_err();
     assert_eq!(error, ClientError::ResponseDecoding);
     assert_redacted(error);
+    stop(running).await;
+    server.finish().await;
+}
+
+#[tokio::test]
+async fn form_and_query_stop_traversing_lazy_fields_at_the_byte_limit() {
+    let server = server(0, |_| async {}).await;
+    let config = loopback_client::config(&server.origin())
+        .unwrap()
+        .with_limits(ClientLimits {
+            max_request_bytes: 8,
+            ..Default::default()
+        })
+        .unwrap();
+    let (running, client) = start(config).await;
+    let serialized = Cell::new(0);
+    let fields = LazyFields(&serialized);
+
+    assert_eq!(
+        client.post("/").unwrap().form(&fields).err(),
+        Some(ClientError::RequestTooLarge)
+    );
+    assert_eq!(serialized.get(), 2);
+
+    serialized.set(0);
+    let prefix = "/existing?keep=";
+    let target = format!("{prefix}{}", "a".repeat(8192 - prefix.len() - 1 - 8));
+    assert_eq!(
+        client.get(&target).unwrap().query(&fields).err(),
+        Some(ClientError::Destination)
+    );
+    assert_eq!(serialized.get(), 2);
+
+    stop(running).await;
+    server.finish().await;
+}
+
+struct LazyFields<'a>(&'a Cell<usize>);
+
+impl Serialize for LazyFields<'_> {
+    fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        let mut sequence = serializer.serialize_seq(None)?;
+        for _ in 0..2048 {
+            self.0.set(self.0.get() + 1);
+            sequence.serialize_element(&("k", "a b"))?;
+        }
+        sequence.end()
+    }
+}
+
+#[tokio::test]
+async fn exact_bounds_include_percent_expansion_and_the_existing_query_separator() {
+    const FIELD: &str = "x=+%26%C3%A9";
+    let prefix = "/existing%20path?keep=a%26b";
+    let target = format!(
+        "{prefix}{}",
+        "a".repeat(8192 - prefix.len() - 1 - FIELD.len())
+    );
+    let expected = format!("POST {target}&{FIELD} HTTP/1.1\r\n");
+    let server = server(1, move |mut socket| {
+        let expected = expected.clone();
+        async move {
+            let headers = request(&mut socket).await;
+            assert!(headers.starts_with(&expected));
+            assert_body(&mut socket, FIELD.as_bytes()).await;
+            reply(&mut socket, "").await;
+        }
+    })
+    .await;
+    let config = loopback_client::config(&server.origin())
+        .unwrap()
+        .with_limits(ClientLimits {
+            max_request_bytes: FIELD.len(),
+            ..Default::default()
+        })
+        .unwrap();
+    let (running, client) = start(config).await;
+    let request = || client.post(&target).unwrap();
+    let too_long = [("x", " &éa")];
+    assert_eq!(
+        request().form(&too_long).err(),
+        Some(ClientError::RequestTooLarge)
+    );
+    assert_eq!(
+        request().query(&too_long).err(),
+        Some(ClientError::Destination)
+    );
+
+    let exact = [("x", " &é")];
+    let response = request()
+        .query(&exact)
+        .unwrap()
+        .query(&[("omitted", None::<u32>)])
+        .unwrap()
+        .form(&exact)
+        .unwrap()
+        .send(deadline())
+        .await
+        .unwrap();
+    assert!(response.status().is_success());
+    assert!(response.bytes().await.unwrap().is_empty());
     stop(running).await;
     server.finish().await;
 }

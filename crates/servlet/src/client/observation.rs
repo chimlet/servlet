@@ -48,7 +48,9 @@ impl Observation {
         };
     }
     pub(super) fn failed(&mut self, error: ClientError) {
-        self.outcome = Outcome::error(error);
+        if let Some(outcome) = Outcome::error(error) {
+            self.outcome = outcome;
+        }
     }
     fn end_acquisition(&mut self) {
         if self.acquiring {

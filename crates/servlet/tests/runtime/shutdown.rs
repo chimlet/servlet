@@ -9,7 +9,13 @@ use std::{
     time::Duration,
 };
 
-use servlet::{App, FailureKind, ecosystem::tokio, sync::oneshot, time::timeout};
+use servlet::{
+    App, FailureKind,
+    ecosystem::tokio,
+    sync::oneshot,
+    task::{PollPolicy, PollShutdown},
+    time::{Instant, timeout},
+};
 
 use super::support::{OnDrop, config, failures};
 
@@ -73,6 +79,66 @@ async fn stuck_work_is_cancelled_and_observed_before_cleanup() {
             .any(|failure| failure.kind == FailureKind::CancellationIncomplete)
     );
     assert!(dropped.load(Ordering::SeqCst));
+}
+
+#[tokio::test(start_paused = true)]
+async fn finish_attempt_is_aborted_at_the_drain_deadline_before_cleanup() {
+    let (entered, attempt) = oneshot::channel();
+    let (cleaned, cleanup) = oneshot::channel();
+    let dropped = Arc::new(AtomicBool::new(false));
+    let attempt_dropped = dropped.clone();
+    let settings = config();
+    let drain_budget = settings.shutdown_timeout - settings.cleanup_reserve;
+    let running = App::new("poll-drain")
+        .config(settings)
+        .worker("poller", |ctx| async move {
+            let mut entered = Some(entered);
+            ctx.poll(
+                PollPolicy {
+                    idle_interval: Duration::from_secs(1),
+                    shutdown: PollShutdown::FinishAttempt,
+                },
+                None,
+                || {
+                    let entered = entered.take().expect("attempt must not restart");
+                    let dropped = attempt_dropped.clone();
+                    async move {
+                        let _guard = OnDrop(dropped);
+                        entered.send(()).unwrap();
+                        std::future::pending().await
+                    }
+                },
+            )
+            .await
+        })
+        .cleanup("resource", move || async move {
+            assert!(dropped.load(Ordering::SeqCst));
+            cleaned.send(Instant::now()).unwrap();
+            Ok(())
+        })
+        .start()
+        .await
+        .unwrap();
+
+    timeout(Duration::from_secs(1), attempt)
+        .await
+        .unwrap()
+        .unwrap();
+    let requested = Instant::now();
+    running.handle().shutdown();
+    let result = timeout(Duration::from_secs(1), running.wait())
+        .await
+        .unwrap();
+    let failures = failures(result.unwrap_err());
+    let [failure] = failures.as_slice() else {
+        panic!("expected one drain timeout, got {failures:?}");
+    };
+    assert_eq!(failure.component, "poller");
+    assert_eq!(failure.kind, FailureKind::DrainTimeout);
+    assert_eq!(
+        cleanup.await.unwrap().duration_since(requested),
+        drain_budget
+    );
 }
 
 #[tokio::test]

@@ -7,7 +7,7 @@ use sqlx::{
 };
 
 impl PgConfig {
-    pub(super) fn options(&self) -> Result<PgConnectOptions, PgError> {
+    pub(super) fn check_ambient_policy() -> Result<(), PgError> {
         // SQLx 0.9 has no environment-free options constructor. Reject the inputs
         // it consumes; do not mutate the process environment or expose their values.
         if [
@@ -29,6 +29,11 @@ impl PgConfig {
         {
             return Err(PgError::AmbientConfiguration);
         }
+        Ok(())
+    }
+
+    pub(super) fn options(&self) -> Result<PgConnectOptions, PgError> {
+        Self::check_ambient_policy()?;
         let endpoint = &self.endpoint;
         let options = PgConnectOptions::new_without_pgpass()
             .host(&endpoint.host)
@@ -37,17 +42,7 @@ impl PgConfig {
             .password(&endpoint.password)
             .database(&endpoint.database)
             .application_name(&self.application_name)
-            .options([
-                (
-                    "statement_timeout",
-                    self.session.statement_timeout.as_millis(),
-                ),
-                ("lock_timeout", self.session.lock_timeout.as_millis()),
-                (
-                    "idle_in_transaction_session_timeout",
-                    self.session.idle_transaction_timeout.as_millis(),
-                ),
-            ])
+            .options(self.session.settings())
             .disable_statement_logging();
         Ok(match &self.tls {
             PgTls::VerifyFull => options.ssl_mode(PgSslMode::VerifyFull),

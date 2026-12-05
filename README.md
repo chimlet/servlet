@@ -58,7 +58,27 @@ Use `App::with_role` to choose what a process runs. For a binary with several na
 
 Services and workers start after setup and call `ctx.ready()` when ready. The configured admin listener stays available in every role. Use `AppConfig::from_env_for_role` when loading settings explicitly.
 
-Register `worker_with_state` and `service_with_state` before `setup` or `state`. A selected task receives a clone of the initialized state. For recurring work, `WorkerContext::poll` handles readiness, waits, shutdown, and optional progress tracking.
+Register `worker_with_state` and `service_with_state` before `setup` or `state`. A selected task receives a clone of the initialized state.
+
+```rust
+use servlet::{App, Result};
+
+#[servlet::main]
+async fn main() -> Result<()> {
+    App::<String>::new("background")
+        .worker_with_state("report", |message, ctx| async move {
+            println!("{message}");
+            ctx.ready();
+            ctx.shutdown().cancelled().await;
+            Ok(())
+        })
+        .setup(|_| async { Ok(String::from("worker initialized")) })
+        .run()
+        .await
+}
+```
+
+For recurring work, `WorkerContext::poll` handles readiness, waits, shutdown, and optional progress tracking.
 
 ## Health and metrics
 

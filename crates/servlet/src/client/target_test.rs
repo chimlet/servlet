@@ -64,6 +64,28 @@ fn destination_and_header_policy_precede_network_work() {
     );
 }
 #[test]
+fn normalized_target_must_fit_including_percent_encoding() {
+    let approved = origin("https://example.com").unwrap();
+    let escapes = " ".repeat((MAX_TARGET_BYTES - 2) / 3);
+    let path = format!("/{escapes}/");
+    assert_eq!(
+        resolve(&approved, &path).unwrap().path().len(),
+        MAX_TARGET_BYTES
+    );
+    assert_eq!(
+        resolve(&approved, &format!("/{escapes}x/")).unwrap_err(),
+        ClientError::Destination,
+    );
+
+    let escapes = " ".repeat((MAX_TARGET_BYTES - 5) / 3);
+    let target = resolve(&approved, &format!("/?q={escapes}x")).unwrap();
+    assert_eq!(target.query().unwrap().len() + 2, MAX_TARGET_BYTES);
+    assert_eq!(
+        resolve(&approved, &format!("/?q={escapes}xy")).unwrap_err(),
+        ClientError::Destination,
+    );
+}
+#[test]
 fn explicit_configuration_and_errors_redact_values() {
     let config = crate::client::ClientConfig::new("https://secret-host.invalid")
         .unwrap()

@@ -266,6 +266,28 @@ async fn body_limit_failure_and_same_name_apps_have_independent_metrics() {
     server.finish().await;
 }
 #[tokio::test]
+async fn json_decoding_failure_preserves_the_successful_http_outcome() {
+    let server = server(1, |mut socket| async move {
+        let _ = request(&mut socket).await;
+        reply(&mut socket, "{invalid JSON}").await;
+    })
+    .await;
+    let (running, client, metrics) =
+        start(loopback_client::config(&server.origin()).unwrap()).await;
+    let response = client.get("/").unwrap().send(deadline()).await.unwrap();
+    assert_eq!(response.status(), 200);
+    assert_eq!(
+        response.json::<serde_json::Value>().await.unwrap_err(),
+        ClientError::ResponseDecoding
+    );
+    assert_eq!(outcome(&metrics, "ok"), 1.0);
+    assert_eq!(outcome(&metrics, "transport_error"), 0.0);
+    assert_eq!(sample(&metrics, "servlet_client_active_requests", ""), 0.0);
+    stop(running).await;
+    server.finish().await;
+}
+
+#[tokio::test]
 async fn shared_metric_budget_failure_rolls_back_registered_clients() {
     let registry = Registry::new();
     for index in 0..122 {

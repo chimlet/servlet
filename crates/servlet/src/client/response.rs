@@ -137,6 +137,7 @@ impl Response {
     /// Read the remaining body within its byte and time allowances and decode JSON.
     /// The status and headers are available before consuming the body. HTTP error
     /// responses are decoded in the same way as successful responses.
+    /// HTTP metrics and tracing finish at body completion, before JSON decoding.
     pub async fn json<T: DeserializeOwned>(self) -> Result<T, ClientError> {
         let bytes = self.bytes().await?;
         serde_json::from_slice(&bytes).map_err(|_| ClientError::ResponseDecoding)

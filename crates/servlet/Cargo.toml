@@ -13,7 +13,7 @@ authors.workspace = true
 default = []
 recourse = ["dep:recourse", "dep:recourse-axum"]
 client = ["dep:reqwest", "dep:url", "reqwest/stream", "tokio-util/io", "dep:async-compression", "dep:futures-util", "dep:base64", "dep:serde_json", "dep:serde_urlencoded", "dep:rustls", "dep:webpki-roots"]
-postgres = ["dep:sqlx", "dep:url", "dep:percent-encoding"]
+postgres = ["dep:sqlx", "dep:url", "dep:percent-encoding", "dep:tokio-postgres", "dep:tokio-postgres-rustls", "dep:rustls", "dep:webpki-roots"]
 otel = ["dep:opentelemetry", "dep:opentelemetry_sdk", "dep:tracing-opentelemetry", "dep:opentelemetry-otlp", "dep:opentelemetry-http", "dep:reqwest", "dep:async-trait", "dep:prost", "dep:opentelemetry-proto"]
 
 [dependencies]
@@ -24,6 +24,8 @@ async-compression = { workspace = true, optional = true }
 futures-util = { workspace = true, optional = true }
 prometheus.workspace = true
 sqlx = { workspace = true, optional = true }
+tokio-postgres = { version = "0.7.18", default-features = false, features = ["runtime"], optional = true }
+tokio-postgres-rustls = { version = "0.14", default-features = false, features = ["ring"], optional = true }
 url = { workspace = true, optional = true }
 percent-encoding = { workspace = true, optional = true }
 prost = { workspace = true, optional = true }

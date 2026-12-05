@@ -25,6 +25,17 @@ impl Default for PgSession {
     }
 }
 impl PgSession {
+    pub(super) fn settings(self) -> [(&'static str, u128); 3] {
+        [
+            ("statement_timeout", self.statement_timeout.as_millis()),
+            ("lock_timeout", self.lock_timeout.as_millis()),
+            (
+                "idle_in_transaction_session_timeout",
+                self.idle_transaction_timeout.as_millis(),
+            ),
+        ]
+    }
+
     pub(super) fn validate(self) -> Result<(), PgError> {
         if [
             self.statement_timeout,

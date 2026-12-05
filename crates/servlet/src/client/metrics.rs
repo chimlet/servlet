@@ -44,16 +44,15 @@ impl Outcome {
     pub(super) fn label(self) -> &'static str {
         OUTCOMES[self as usize]
     }
-    pub(super) fn error(error: ClientError) -> Self {
-        match error {
+    pub(super) fn error(error: ClientError) -> Option<Self> {
+        Some(match error {
             ClientError::Capacity => Self::Rejected,
             ClientError::CapacityTimeout => Self::CapacityTimeout,
             ClientError::Deadline => Self::Deadline,
             ClientError::ConnectTimeout => Self::ConnectTimeout,
             ClientError::ReadTimeout => Self::ReadTimeout,
-            ClientError::ConnectFailed | ClientError::Transport | ClientError::ResponseDecoding => {
-                Self::Transport
-            }
+            ClientError::ConnectFailed | ClientError::Transport => Self::Transport,
+            ClientError::ResponseDecoding => return None,
             ClientError::ResponseTooLarge => Self::ResponseTooLarge,
             ClientError::Closed => Self::Closed,
             ClientError::Configuration
@@ -62,7 +61,7 @@ impl Outcome {
             | ClientError::Destination
             | ClientError::RequestTooLarge
             | ClientError::RequestEncoding => Self::InvalidRequest,
-        }
+        })
     }
 }
 #[derive(Clone)]

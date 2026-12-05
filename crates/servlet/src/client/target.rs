@@ -36,6 +36,7 @@ pub(super) fn resolve(origin: &url::Url, path: &str) -> Result<url::Url, ClientE
     if origin.origin() != target.origin()
         || !target.username().is_empty()
         || target.password().is_some()
+        || target[url::Position::BeforePath..url::Position::AfterQuery].len() > MAX_TARGET_BYTES
     {
         return Err(ClientError::Destination);
     }

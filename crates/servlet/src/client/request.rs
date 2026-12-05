@@ -72,7 +72,7 @@ impl Request {
     /// Serialize a form body and set its content type. The encoded body must fit
     /// the request allowance. Structs, maps, and sequences of pairs are supported.
     pub fn form<T: Serialize + ?Sized>(self, fields: &T) -> Result<Self, ClientError> {
-        let encoded = encoding::form(fields)?;
+        let encoded = encoding::form(fields, self.inner.config.limits.max_request_bytes)?;
         self.body(encoded.into_bytes())?
             .header("content-type", "application/x-www-form-urlencoded")
     }
@@ -81,14 +81,17 @@ impl Request {
     /// The encoded path and query together must fit the 8 KiB target allowance.
     /// Structs, maps, and sequences of pairs are supported.
     pub fn query<T: Serialize + ?Sized>(mut self, fields: &T) -> Result<Self, ClientError> {
-        let encoded = encoding::form(fields)?;
+        let query = self.url.query().filter(|query| !query.is_empty());
+        let reserved = self.url.path().len() + 1 + query.map_or(0, |query| query.len() + 1);
+        let encoded =
+            encoding::form(fields, MAX_TARGET_BYTES.saturating_sub(reserved)).map_err(|error| {
+                match error {
+                    ClientError::RequestTooLarge => ClientError::Destination,
+                    other => other,
+                }
+            })?;
         if encoded.is_empty() {
             return Ok(self);
-        }
-        let query = self.url.query().filter(|query| !query.is_empty());
-        let previous = query.map_or(0, |query| query.len() + 1);
-        if self.url.path().len() + 1 + previous + encoded.len() > MAX_TARGET_BYTES {
-            return Err(ClientError::Destination);
         }
         let query = match query {
             Some(query) => format!("{query}&{encoded}"),

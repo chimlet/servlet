@@ -1,12 +1,17 @@
 //! A lazy, single-connection LISTEN resource with explicit resubscription boundaries.
 
-use super::{
-    PgConfig, PgError, PgPool,
-    config::valid_duration,
-    postgres::{PgListener, PgNotification, PgPoolOptions},
-};
+#[path = "listener_connection.rs"]
+mod connection;
+
+use super::{PgConfig, PgError, config::valid_duration};
 use crate::{setup::SetupContext, task::Shutdown};
-use std::{fmt, sync::Arc, time::Duration};
+pub use connection::PgNotification;
+use connection::{Connector, Subscription};
+use std::{
+    fmt,
+    sync::{Arc, atomic::AtomicBool},
+    time::Duration,
+};
 use tokio::{
     sync::Mutex,
     time::{Instant, sleep_until, timeout},
@@ -62,6 +67,10 @@ impl PgNotifications {
     ///
     /// An attempt follows `Gap` or `ConnectionFailed` on a later call,
     /// after the configured retry delay. Each attempt includes resubscribing.
+    /// Cancelling a pending wait discards its socket. If it was already subscribed,
+    /// the next call reports a gap before trying to reconnect.
+    /// An external caller holding a previously polled future must poll or drop it
+    /// during shutdown. Use a supervised task for automatic cancellation.
     pub async fn next(&self) -> Option<PgListenEvent> {
         let listener = &self.0;
         tokio::select! {
@@ -73,16 +82,18 @@ impl PgNotifications {
 }
 
 struct Listener {
-    pool: PgPool,
+    connector: Connector,
     shutdown: Shutdown,
-    channel: Box<str>,
+    command: Box<str>,
+    connection_in_use: Arc<AtomicBool>,
     connect_timeout: Duration,
     retry_delay: Duration,
     state: Mutex<State>,
 }
 
 struct State {
-    listening: Option<PgListener>,
+    listening: Option<Subscription>,
+    gap_pending: bool,
     connected_once: bool,
     retry_at: Instant,
 }
@@ -90,25 +101,30 @@ struct State {
 impl Listener {
     async fn next(&self) -> PgListenEvent {
         let mut state = self.state.lock().await;
-        if let Some(listener) = state.listening.as_mut() {
-            if let Ok(Some(notification)) = listener.try_recv().await {
+        if let Some(mut listener) = state.listening.take() {
+            // The pending future owns the socket. Cancellation drops it and
+            // leaves the gap marker for the next call.
+            state.gap_pending = true;
+            if let Some(notification) = listener.next().await {
+                state.listening = Some(listener);
+                state.gap_pending = false;
                 return PgListenEvent::Notification(notification);
             }
-            state.listening = None;
+        }
+        if std::mem::take(&mut state.gap_pending) {
             state.retry_at = Instant::now() + self.retry_delay;
             return PgListenEvent::Gap;
         }
 
         sleep_until(state.retry_at).await;
-        let attempt = timeout(self.connect_timeout, async {
-            let mut listener = PgListener::connect_with(&self.pool).await?;
-            listener.eager_reconnect(false);
-            listener.listen(&self.channel).await?;
-            Ok::<_, super::Error>(listener)
-        })
+        let attempt = timeout(
+            self.connect_timeout,
+            self.connector
+                .subscribe(&self.command, self.connection_in_use.clone()),
+        )
         .await;
 
-        if let Ok(Ok(listener)) = attempt {
+        if let Ok(Some(listener)) = attempt {
             state.listening = Some(listener);
             let event = if state.connected_once {
                 PgListenEvent::Reconnected
@@ -132,9 +148,10 @@ impl SetupContext {
     /// including the LISTEN command, use `config.limits.acquire_timeout`.
     ///
     /// The resource uses the explicit TLS and session settings in `config`,
-    /// with one dedicated pool connection and no idle or age reaping. It opens
+    /// with one dedicated connection and no idle or age reaping. It opens
     /// on the first [`PgNotifications::next`] call and does not gate readiness.
-    /// It shares the application's shutdown and closes its pool during cleanup.
+    /// It shares the application's shutdown and drops its socket during cleanup.
+    /// The configured channel name can appear in the driver's opt-in debug logs.
     pub fn postgres_listener(
         &mut self,
         name: impl Into<String>,
@@ -148,23 +165,18 @@ impl SetupContext {
         {
             return Err(PgError::Configuration);
         }
-        let options = config.options()?;
         let connect_timeout = config.limits.acquire_timeout;
-        let pool = PgPoolOptions::new()
-            .max_connections(1)
-            .min_connections(0)
-            .acquire_timeout(connect_timeout)
-            .idle_timeout(None)
-            .max_lifetime(None)
-            .connect_lazy_with(options);
+        let connection_in_use = Arc::new(AtomicBool::new(false));
         let listener = Arc::new(Listener {
-            pool: pool.clone(),
+            connector: Connector::new(config)?,
             shutdown: self.shutdown(),
-            channel: channel.into(),
+            command: format!("LISTEN \"{}\"", channel.replace('"', "\"\"")).into(),
+            connection_in_use: connection_in_use.clone(),
             connect_timeout,
             retry_delay,
             state: Mutex::new(State {
                 listening: None,
+                gap_pending: false,
                 connected_once: false,
                 retry_at: Instant::now(),
             }),
@@ -173,11 +185,10 @@ impl SetupContext {
         let owner = listener.clone();
         self.cleanup(name.clone(), move || async move {
             owner.state.lock().await.listening = None;
-            owner.pool.close().await;
             Ok(())
         })
         .map_err(|_| PgError::Registration)?;
-        super::metrics::register(&self.metrics(), name, pool)?;
+        super::metrics::register_listener(&self.metrics(), name, connection_in_use)?;
         Ok(PgNotifications(listener))
     }
 }
