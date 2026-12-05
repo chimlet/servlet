@@ -1,8 +1,29 @@
-# Servlet
+<p align="center">
+  <img src="docs/assets/servlet-banner.png" alt="Servlet">
+</p>
 
-[![CI](https://github.com/chimlet/servlet/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/chimlet/servlet/actions/workflows/ci.yml)
+<p align="center">
+  <strong>A Rust server toolkit for Axum and Tokio.</strong><br>
+  Run HTTP APIs and background tasks with readiness checks and graceful shutdown.
+</p>
 
-Servlet runs Axum routes and supervises background tasks on Tokio. Tasks and readiness checks gate startup. On shutdown, it drains in-flight requests.
+<p align="center">
+  <a href="https://docs.rs/servlet">API docs</a> ·
+  <a href="https://crates.io/crates/servlet">crates.io</a> ·
+  <a href="https://github.com/chimlet/servlet/releases">Releases</a>
+</p>
+
+## Quick start
+
+Create a project with Rust 1.97 or later.
+
+```sh
+cargo new hello-servlet
+cd hello-servlet
+cargo add servlet@1.1.0
+```
+
+Save this as `src/main.rs`.
 
 ```rust
 use servlet::{App, Result};
@@ -16,24 +37,14 @@ async fn main() -> Result<()> {
 }
 ```
 
-Pass an existing router to `App::http`.
-
-## Run the example
-
-Create a project with Rust 1.97 or later.
-
-```sh
-cargo new hello-servlet
-cd hello-servlet
-cargo add servlet@1.1.0
-```
-
-Save the example as `src/main.rs` and start it with `cargo run`. Call the route from another terminal.
+Start the server with `cargo run`, then call it from another terminal.
 
 ```console
 $ curl http://127.0.0.1:8080/
 hello
 ```
+
+Use `App::http` to pass in an existing Axum router.
 
 ## Roles and components
 
@@ -71,7 +82,7 @@ cargo doc --locked -p servlet \
 
 ## Dependency versions
 
-Servlet 1.1.0 declares these requirements in its manifest. The release lockfile records the exact versions tested. [Cargo.lock at v1.1.0](https://github.com/chimlet/servlet/blob/v1.1.0/Cargo.lock)
+Servlet 1.1.0 declares these requirements in its manifest. The release lockfile records the exact versions tested.
 
 | Crate | Cargo requirement | Tested version |
 | --- | --- | --- |
@@ -91,8 +102,6 @@ Servlet 1.1.0 declares these requirements in its manifest. The release lockfile 
 | `recourse-axum` | `=0.0.1-rc.3` | `0.0.1-rc.3` |
 | `zlid` | `=0.0.1-rc.4` | `0.0.1-rc.4` |
 
-**Applications can update Tokio independently.** Servlet allows Tokio `>=1.53.3, <2.0.0`. Run `cargo update -p tokio` in your application to update its lockfile within the project's dependency requirements. `servlet::ecosystem::tokio` re-exports the Tokio types Servlet uses. [Cargo dependency resolution](https://doc.rust-lang.org/cargo/reference/resolver.html#version-requirements)
+## License
 
-Servlet updates its workspace lockfile with Cargo and validates the new resolution in CI. Changing a published requirement takes a new Servlet release. SQLx is pinned for pool recycling, and the macro crate is pinned to the matching Servlet release.
-
-Licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).
+[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).
