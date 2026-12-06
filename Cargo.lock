@@ -2276,7 +2276,7 @@ dependencies = [
 
 [[package]]
 name = "servlet"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "async-compression",
  "async-trait",
@@ -2320,28 +2320,28 @@ dependencies = [
 
 [[package]]
 name = "servlet-fixture-process"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "servlet",
 ]
 
 [[package]]
 name = "servlet-fixture-renamed"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "servlet",
 ]
 
 [[package]]
 name = "servlet-fixture-single"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "servlet",
 ]
 
 [[package]]
 name = "servlet-macros"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "proc-macro2",
  "quote",

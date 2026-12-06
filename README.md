@@ -20,7 +20,7 @@ Create a project with Rust 1.97 or later.
 ```sh
 cargo new hello-servlet
 cd hello-servlet
-cargo add servlet@1.1.0
+cargo add servlet@1.2.0
 ```
 
 Save this as `src/main.rs`.
@@ -103,7 +103,7 @@ Use `App::config` to supply the entire configuration and bypass automatic enviro
 | Feature | Adds |
 | --- | --- |
 | `client` | Pooled HTTP requests with deadlines and body limits |
-| `postgres` | SQLx connection pools with readiness checks |
+| `postgres` | SQLx connection pools, readiness checks, and managed listeners |
 | `otel` | OpenTelemetry trace export over OTLP/HTTP |
 | `recourse` | Typed HTTP errors with request IDs |
 
@@ -134,7 +134,7 @@ running.wait().await?;
 
 ## Dependency versions
 
-Servlet 1.1.0 declares these requirements in its manifest. The release lockfile records the exact versions tested.
+Servlet 1.2.0 declares these requirements in its manifest. The release lockfile records the exact versions tested.
 
 | Crate | Cargo requirement | Tested version |
 | --- | --- | --- |
@@ -149,6 +149,8 @@ Servlet 1.1.0 declares these requirements in its manifest. The release lockfile 
 | `prometheus` | `0.14` | `0.14.0` |
 | `reqwest` | `0.13` | `0.13.5` |
 | `sqlx` | `=0.9.1` | `0.9.1` |
+| `tokio-postgres` | `0.7.18` | `0.7.19` |
+| `tokio-postgres-rustls` | `0.14` | `0.14.0` |
 | `opentelemetry` | `0.33` | `0.33.1` |
 | `recourse` | `=0.0.1-rc.3` | `0.0.1-rc.3` |
 | `recourse-axum` | `=0.0.1-rc.3` | `0.0.1-rc.3` |
