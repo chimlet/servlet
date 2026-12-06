@@ -2,10 +2,7 @@
   <img src="docs/assets/servlet-banner.png" alt="Servlet">
 </p>
 
-<p align="center">
-  <strong>A Rust server toolkit for Axum and Tokio.</strong><br>
-  Run HTTP APIs and background tasks with readiness checks and graceful shutdown.
-</p>
+<p align="center">Run HTTP APIs and background tasks on Axum and Tokio.</p>
 
 <p align="center">
   <a href="https://docs.rs/servlet">API docs</a> ·
@@ -37,28 +34,31 @@ async fn main() -> Result<()> {
 }
 ```
 
-Start the server with `cargo run`, then call it from another terminal.
+Run `cargo run`, then send a request from another terminal.
 
 ```console
 $ curl http://127.0.0.1:8080/
 hello
 ```
 
-Use `App::http` to pass in an existing Axum router.
+Use `App::http` to mount an existing Axum router. Set `SERVLET_BIND` to change the app address.
 
 ## Roles and components
 
-Use `App::with_role` to choose what a process runs. For a binary with several named components, register factories with `Components::component` and pick one with `Components::select`.
+Use `App::with_role` to choose what the process runs. Register named factories with `Components::component` and choose one with `Components::select`.
 
-| Role | Application HTTP | `App::worker` | `App::service` |
-| --- | --- | --- | --- |
-| `All` (default) | Yes | Yes | Yes |
-| `Api` | Yes | No | Yes |
-| `Worker` | No | Yes | Yes |
+| Role | HTTP routes | Workers |
+| --- | --- | --- |
+| `All` (default) | Yes | Yes |
+| `Api` | Yes | No |
+| `Worker` | No | Yes |
 
-Services and workers start after setup and call `ctx.ready()` when ready. The configured admin listener stays available in every role. Use `AppConfig::from_env_for_role` when loading settings explicitly.
+Services run in every role. Tasks start after setup and signal readiness with `ctx.ready()`.
 
-Register `worker_with_state` and `service_with_state` before `setup` or `state`. A selected task receives a clone of the initialized state.
+<details>
+<summary>Stateful workers and services</summary>
+
+Register `worker_with_state` and `service_with_state` before `setup` or `state`. Each selected task receives a clone of the initialized state.
 
 ```rust
 use servlet::{App, Result};
@@ -78,15 +78,25 @@ async fn main() -> Result<()> {
 }
 ```
 
-For recurring work, `WorkerContext::poll` handles readiness, waits, shutdown, and optional progress tracking.
+`WorkerContext::poll` handles readiness, progress, and shutdown for recurring work.
 
-## Health and metrics
+</details>
 
-The app listens on `127.0.0.1:8080` by default. Set `SERVLET_BIND` to change its address.
+## Admin listener
 
-Set `SERVLET_ADMIN_BIND=127.0.0.1:9090` for a separate admin listener. It serves `/live`, `/ready`, `/about`, and Prometheus metrics at `/metrics` in every role.
+Set `SERVLET_ADMIN_BIND=127.0.0.1:9090` to enable the admin listener in any role.
 
-`GET /about` returns the application name, role, Servlet version, and selected component when present. Use `build_info` for build metadata and `capabilities` to list the work enabled by your application.
+| Endpoint | Purpose |
+| --- | --- |
+| `/live` | Process liveness |
+| `/ready` | Readiness for traffic |
+| `/metrics` | Prometheus metrics |
+| `/about` | Build metadata on `main` |
+
+<details>
+<summary>About response</summary>
+
+`/about` reports the app name, role, Servlet version, and selected component. Supply optional build metadata and capabilities when assembling the app.
 
 ```rust
 let app = servlet::App::<()>::new("example")
@@ -94,19 +104,48 @@ let app = servlet::App::<()>::new("example")
     .capabilities(["api", "sync"]);
 ```
 
-Set `GIT_SHA` at build time to include the commit. `/about` is available while the admin listener is up, regardless of readiness.
+Set `GIT_SHA` at build time to include the commit. `/about` is available while the admin listener is up, even during startup.
 
-Use `App::configure` to override selected settings after `SERVLET_*` variables load.
+</details>
+
+<details>
+<summary>Configuration and lifecycle</summary>
+
+- `App::configure` applies overrides after `SERVLET_*` settings load.
+- `App::config` supplies the complete configuration and bypasses environment loading.
+- `AppConfig::from_env_for_role` loads environment settings for a selected role.
+- `SetupContext::status` exposes read-only readiness to application routes.
+- `App::run_once` runs setup and managed cleanup for finite commands.
+
+</details>
+
+## Test an HTTP app
+
+Let the OS choose a free port and await startup before sending requests.
 
 ```rust
-let app = servlet::App::<()>::new("example").configure(|config| {
-    config.max_in_flight = 128;
-});
+use std::net::Ipv4Addr;
+
+use servlet::{App, AppConfig};
+
+let mut config = AppConfig::default();
+config.bind =
+    (Ipv4Addr::LOCALHOST, 0).into();
+
+let running = App::new("fixture")
+    .config(config)
+    .get("/", async || "hello")
+    .start()
+    .await?;
+
+let address = running
+    .local_addr()
+    .expect("HTTP listener");
+// Send test requests to `address`.
+
+running.handle().shutdown();
+running.wait().await?;
 ```
-
-Use `App::config` to supply the entire configuration and bypass automatic environment loading. For explicit environment loading, use `AppConfig::from_env_for_role`.
-
-`SetupContext::status` gives application routes read-only lifecycle and readiness information. For a finite command, use `App::run_once` to run setup and await managed cleanup without opening listeners.
 
 ## Optional features
 
@@ -117,34 +156,10 @@ Use `App::config` to supply the entire configuration and bypass automatic enviro
 | `otel` | OpenTelemetry trace export over OTLP/HTTP |
 | `recourse` | Typed HTTP errors with request IDs |
 
-Open the API reference from the repository root.
+<details>
+<summary>Dependency versions</summary>
 
-```sh
-cargo doc --locked -p servlet \
-  --all-features --no-deps --open
-```
-
-## Test an HTTP app
-
-Let the OS choose a free port and await startup before sending requests.
-
-```rust
-let mut config = servlet::AppConfig::default();
-config.bind = "127.0.0.1:0".parse()?;
-let running = servlet::App::new("fixture")
-    .config(config)
-    .get("/", || async { "hello" })
-    .start()
-    .await?;
-let address = running.local_addr().expect("fixture listener");
-// Send test requests to address.
-running.handle().shutdown();
-running.wait().await?;
-```
-
-## Dependency versions
-
-`Cargo.toml` declares these requirements. `Cargo.lock` records the exact versions tested.
+[Cargo.toml](Cargo.toml) declares the requirements. [Cargo.lock](Cargo.lock) records the tested versions.
 
 | Crate | Cargo requirement | Tested version |
 | --- | --- | --- |
@@ -166,6 +181,10 @@ running.wait().await?;
 | `recourse-axum` | `=0.0.1-rc.3` | `0.0.1-rc.3` |
 | `zlid` | `1` | `1.0.0` |
 
-## License
+Build the full API reference with `cargo doc --locked -p servlet --all-features --no-deps --open`.
 
-[MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).
+</details>
+
+---
+
+Licensed under [MIT](LICENSE-MIT) or [Apache 2.0](LICENSE-APACHE).
