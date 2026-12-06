@@ -17,8 +17,8 @@ repository = "https://github.com/chimlet/servlet"
 authors = ["zsumz <shawn@zsumz.com>"]
 
 [workspace.dependencies]
-recourse = "=0.0.1-rc.3"
-recourse-axum = "=0.0.1-rc.3"
+recourse = "1"
+recourse-axum = "1"
 zlid = { version = "1", default-features = false }
 async-compression = { version = "0.4", default-features = false, features = ["tokio", "gzip"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }

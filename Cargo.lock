@@ -1860,9 +1860,9 @@ dependencies = [
 
 [[package]]
 name = "recourse"
-version = "0.0.1-rc.3"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "88cb2fd650be37838ecba753f962d726151c61e7b3f363d582ab1b414883dbd6"
+checksum = "cd6d9d2386bd948091dd8bbb8d636c9258f0d1762069abfb42f0aa991c9e7d57"
 dependencies = [
  "fluent-uri",
  "http",
@@ -1877,9 +1877,9 @@ dependencies = [
 
 [[package]]
 name = "recourse-axum"
-version = "0.0.1-rc.3"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d087d8e7f46cf3a3c46b2dc86fea443b31eeac48894896e7f9180ae5e02422c7"
+checksum = "6ed103777c4caa359661ad60bc968122fa9e5f31582373fcc95fa7b1f0e5cbfd"
 dependencies = [
  "axum",
  "futures-util",

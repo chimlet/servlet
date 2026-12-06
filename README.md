@@ -177,8 +177,8 @@ running.wait().await?;
 | `tokio-postgres` | `0.7.18` | `0.7.19` |
 | `tokio-postgres-rustls` | `0.14` | `0.14.0` |
 | `opentelemetry` | `0.33` | `0.33.1` |
-| `recourse` | `=0.0.1-rc.3` | `0.0.1-rc.3` |
-| `recourse-axum` | `=0.0.1-rc.3` | `0.0.1-rc.3` |
+| `recourse` | `1` | `1.0.0` |
+| `recourse-axum` | `1` | `1.0.0` |
 | `zlid` | `1` | `1.0.0` |
 
 Build the full API reference with `cargo doc --locked -p servlet --all-features --no-deps --open`.

@@ -8,10 +8,11 @@ use servlet::{
         recourse::{
             catalog::{Catalog, CatalogSpec, CodeNumber},
             diagnostic::{DiagnosticType, NoEvidence},
-            http::{CorrelationId, CorrelationIdError, Fixed, HttpProblemType},
+            http::{CorrelationId, Fixed, HttpProblemType},
         },
         recourse_axum::{
-            HandlerResult, ProblemContext, RecourseLayer, RecourseLayerBuilder, RequestIdGenerator,
+            HandlerResult, ProblemContext, RecourseLayer, RecourseLayerBuilder,
+            RequestIdGenerationError, RequestIdGenerator,
         },
         tokio,
         tower::ServiceExt,
@@ -73,8 +74,8 @@ impl HttpProblemType for Internal {
 struct FallbackRequestIds;
 
 impl RequestIdGenerator for FallbackRequestIds {
-    fn generate(&self) -> Result<CorrelationId, CorrelationIdError> {
-        CorrelationId::new(FALLBACK_ID)
+    fn generate(&self) -> Result<CorrelationId, RequestIdGenerationError> {
+        CorrelationId::new(FALLBACK_ID).map_err(Into::into)
     }
 }
 
