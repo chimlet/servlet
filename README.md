@@ -84,7 +84,17 @@ For recurring work, `WorkerContext::poll` handles readiness, waits, shutdown, an
 
 The app listens on `127.0.0.1:8080` by default. Set `SERVLET_BIND` to change its address.
 
-Set `SERVLET_ADMIN_BIND=127.0.0.1:9090` for a separate admin listener. It serves `/live`, `/ready`, and Prometheus metrics at `/metrics`.
+Set `SERVLET_ADMIN_BIND=127.0.0.1:9090` for a separate admin listener. It serves `/live`, `/ready`, `/about`, and Prometheus metrics at `/metrics` in every role.
+
+`GET /about` returns the application name, role, Servlet version, and selected component when present. Use `build_info` for build metadata and `capabilities` to list the work enabled by your application.
+
+```rust
+let app = servlet::App::<()>::new("example")
+    .build_info(env!("CARGO_PKG_VERSION"), option_env!("GIT_SHA"))
+    .capabilities(["api", "sync"]);
+```
+
+Set `GIT_SHA` at build time to include the commit. `/about` is available while the admin listener is up, regardless of readiness.
 
 Use `App::configure` to override selected settings after `SERVLET_*` variables load.
 
@@ -134,7 +144,7 @@ running.wait().await?;
 
 ## Dependency versions
 
-Servlet 1.2.0 declares these requirements in its manifest. The release lockfile records the exact versions tested.
+`Cargo.toml` declares these requirements. `Cargo.lock` records the exact versions tested.
 
 | Crate | Cargo requirement | Tested version |
 | --- | --- | --- |
@@ -154,7 +164,7 @@ Servlet 1.2.0 declares these requirements in its manifest. The release lockfile 
 | `opentelemetry` | `0.33` | `0.33.1` |
 | `recourse` | `=0.0.1-rc.3` | `0.0.1-rc.3` |
 | `recourse-axum` | `=0.0.1-rc.3` | `0.0.1-rc.3` |
-| `zlid` | `=0.0.1-rc.4` | `0.0.1-rc.4` |
+| `zlid` | `1` | `1.0.0` |
 
 ## License
 

@@ -19,7 +19,7 @@ authors = ["zsumz <shawn@zsumz.com>"]
 [workspace.dependencies]
 recourse = "=0.0.1-rc.3"
 recourse-axum = "=0.0.1-rc.3"
-zlid = { version = "=0.0.1-rc.4", default-features = false }
+zlid = { version = "1", default-features = false }
 async-compression = { version = "0.4", default-features = false, features = ["tokio", "gzip"] }
 futures-util = { version = "0.3", default-features = false, features = ["std"] }
 prometheus = { package = "prometheus", version = "0.14", default-features = false }

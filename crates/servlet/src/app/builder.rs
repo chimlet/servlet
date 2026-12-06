@@ -19,6 +19,9 @@ pub(crate) struct Registration {
     pub name: String,
     pub role: Role,
     pub component_name: Option<String>,
+    pub capabilities: Vec<String>,
+    pub version: Option<&'static str>,
+    pub git_sha: Option<&'static str>,
     pub metrics: crate::metrics::Registry,
     pub config: AppConfig,
     pub environment: bool,
@@ -57,6 +60,9 @@ where
                 name: name.into(),
                 role: Role::default(),
                 component_name: None,
+                capabilities: Vec::new(),
+                version: None,
+                git_sha: None,
                 metrics: crate::metrics::Registry::owned(),
                 config: AppConfig::default(),
                 environment: true,
@@ -72,6 +78,27 @@ where
                 setup: None,
             },
         }
+    }
+
+    /// Set the application version and optional Git commit for admin `GET /about`.
+    ///
+    /// Pass the application's compile-time metadata, for example
+    /// `env!("CARGO_PKG_VERSION")` and `option_env!("GIT_SHA")`.
+    pub fn build_info(mut self, version: &'static str, git_sha: Option<&'static str>) -> Self {
+        self.registration.version = Some(version);
+        self.registration.git_sha = git_sha;
+        self
+    }
+
+    /// Set the application capability labels for admin `GET /about`.
+    ///
+    /// The response preserves the supplied order. An empty list removes the field.
+    pub fn capabilities(
+        mut self,
+        capabilities: impl IntoIterator<Item = impl Into<String>>,
+    ) -> Self {
+        self.registration.capabilities = capabilities.into_iter().map(Into::into).collect();
+        self
     }
 
     /// Select the application work to start. The default is [Role::All].

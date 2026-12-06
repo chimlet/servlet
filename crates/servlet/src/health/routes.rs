@@ -1,15 +1,51 @@
 //! Administrative handlers read local state and bounded-cardinality metrics.
-use crate::{Phase, lifecycle::Shared};
+use crate::{Phase, Role, app::Registration, lifecycle::Shared};
 use axum::{
-    Router,
+    Json, Router,
     extract::State,
     http::{StatusCode, header},
+    response::IntoResponse,
     routing::get,
 };
+use serde::Serialize;
 use std::sync::Arc;
 
-pub(crate) fn router(shared: Arc<Shared>) -> Router {
+#[derive(Serialize)]
+struct About {
+    name: String,
+    role: &'static str,
+    servlet_version: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    component: Option<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    capabilities: Vec<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    version: Option<&'static str>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    git_sha: Option<&'static str>,
+}
+
+pub(crate) fn router(shared: Arc<Shared>, registration: &Registration) -> Router {
+    let about = Arc::new(About {
+        name: registration.name.clone(),
+        role: match registration.role {
+            Role::All => "all",
+            Role::Api => "api",
+            Role::Worker => "worker",
+        },
+        servlet_version: env!("CARGO_PKG_VERSION"),
+        component: registration.component_name.clone(),
+        capabilities: registration.capabilities.clone(),
+        version: registration.version,
+        git_sha: registration.git_sha,
+    });
     Router::new()
+        .route(
+            "/about",
+            get(move || async move {
+                ([(header::CACHE_CONTROL, "no-store")], Json(about.as_ref())).into_response()
+            }),
+        )
         .route("/live", get(live))
         .route("/ready", get(ready))
         .route("/metrics", get(metrics))

@@ -3608,9 +3608,9 @@ checksum = "b268e58e7c693d7c271f93ffc4ba3b380412554231c85bf61ca7af91042a4112"
 
 [[package]]
 name = "zlid"
-version = "0.0.1-rc.4"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "f59e20a69695c839d72f3850bafdad7408a5423320176efbcc02ece9335ac600"
+checksum = "f2a4ed25a83d1d14161901636de8ac7c5935c894aa59260806109b17520368db"
 dependencies = [
  "getrandom 0.4.3",
  "hmac",

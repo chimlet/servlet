@@ -1,7 +1,7 @@
 //! Probes stay independent of application load and never execute checks inline.
 use super::support::{config, failures, get};
 use servlet::{
-    App,
+    App, Components, Role,
     ecosystem::tokio,
     health::CheckPolicy,
     sync::{Notify, oneshot},
@@ -14,6 +14,87 @@ use std::{
     },
     time::Duration,
 };
+
+#[tokio::test]
+async fn about_reports_the_selected_worker_component_and_build() {
+    let mut settings = config();
+    settings.admin_bind = Some(settings.bind);
+    let running = Components::new()
+        .component("sync", move |_| {
+            App::<()>::new("example")
+                .config(settings)
+                .build_info("2.4.0", Some("506f741a779896a769566613eb81486b25329d7a"))
+                .capabilities(["worker", "queue-history"])
+        })
+        .select("sync", Role::Worker)
+        .unwrap()
+        .start()
+        .await
+        .unwrap();
+    let handle = running.handle();
+    assert!(running.local_addr().is_none());
+    let response = get(handle.admin_addr().unwrap(), "/about").await;
+    let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+    assert!(headers.starts_with("HTTP/1.1 200"));
+    assert!(
+        headers
+            .lines()
+            .any(|line| line == "content-type: application/json")
+    );
+    assert!(
+        headers
+            .lines()
+            .any(|line| line == "cache-control: no-store")
+    );
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(body).unwrap(),
+        serde_json::json!({
+            "name": "example",
+            "role": "worker",
+            "component": "sync",
+            "capabilities": ["worker", "queue-history"],
+            "version": "2.4.0",
+            "git_sha": "506f741a779896a769566613eb81486b25329d7a",
+            "servlet_version": env!("CARGO_PKG_VERSION"),
+        }),
+    );
+    handle.shutdown();
+    running.wait().await.unwrap();
+}
+
+#[tokio::test]
+async fn about_omits_unknown_build_metadata_and_stays_on_the_admin_listener() {
+    let mut settings = config();
+    settings.admin_bind = Some(settings.bind);
+    let running = App::new("example")
+        .config(settings)
+        .with_role(Role::Api)
+        .capabilities(["api"])
+        .capabilities(std::iter::empty::<&str>())
+        .get("/", async || "hello")
+        .start()
+        .await
+        .unwrap();
+    let handle = running.handle();
+    let response = get(handle.admin_addr().unwrap(), "/about").await;
+    let (headers, body) = response.split_once("\r\n\r\n").unwrap();
+    assert!(headers.starts_with("HTTP/1.1 200"));
+    assert_eq!(
+        serde_json::from_str::<serde_json::Value>(body).unwrap(),
+        serde_json::json!({
+            "name": "example",
+            "role": "api",
+            "servlet_version": env!("CARGO_PKG_VERSION"),
+        }),
+    );
+    assert!(
+        get(running.local_addr().unwrap(), "/about")
+            .await
+            .starts_with("HTTP/1.1 404")
+    );
+    handle.shutdown();
+    running.wait().await.unwrap();
+}
 
 #[tokio::test]
 async fn readiness_is_cached_and_admin_survives_application_overload() {
@@ -176,6 +257,7 @@ async fn probes_during_startup_are_live_but_not_ready_and_do_not_call_checks() {
             .start(),
     );
     started.await.unwrap();
+    assert!(get(address, "/about").await.starts_with("HTTP/1.1 200"));
     for _ in 0..10 {
         assert!(get(address, "/live").await.starts_with("HTTP/1.1 200"));
         assert!(get(address, "/ready").await.starts_with("HTTP/1.1 503"));

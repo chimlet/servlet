@@ -53,7 +53,7 @@ impl Driver {
             tracing::info!(listener = "admin", address = %listener.local_addr()?, "listener bound");
         }
         let admin_http = Arc::new(web::HttpState::administrative(
-            crate::health::router(self.shared.clone()),
+            crate::health::router(self.shared.clone(), &self.registration),
             self.shared.clone(),
         ));
         Ok(Listeners {
