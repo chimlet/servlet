@@ -1,6 +1,7 @@
 [workspace]
 members = [
     "crates/servlet",
+    "crates/servlet-api",
     "crates/servlet-jobs",
     "crates/servlet-macros",
     "fixtures/single-dependency",

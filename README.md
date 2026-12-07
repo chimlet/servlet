@@ -43,6 +43,8 @@ hello
 
 Use `App::http` to mount an existing Axum router. Set `SERVLET_BIND` to change the app address.
 
+For validated inputs, cursor pagination, and OpenAPI, see [Servlet API](crates/servlet-api/README.md).
+
 ## Roles and components
 
 Use `App::with_role` to choose what the process runs. Register named factories with `Components::component` and choose one with `Components::select`.

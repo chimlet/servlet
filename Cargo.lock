@@ -2319,6 +2319,22 @@ dependencies = [
 ]
 
 [[package]]
+name = "servlet-api"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "base64 0.23.1",
+ "jsonschema",
+ "recourse",
+ "recourse-axum",
+ "schemars",
+ "serde",
+ "serde_json",
+ "servlet",
+ "sha2",
+]
+
+[[package]]
 name = "servlet-fixture-process"
 version = "2.0.0"
 dependencies = [
