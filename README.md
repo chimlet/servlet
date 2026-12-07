@@ -43,7 +43,7 @@ hello
 
 Use `App::http` to mount an existing Axum router. Set `SERVLET_BIND` to change the app address.
 
-For validated inputs, cursor pagination, and OpenAPI, see [Servlet API](crates/servlet-api/README.md).
+For validated inputs, cursor pagination, OpenAPI, and tenant rate limiting, see [Servlet API](crates/servlet-api/README.md).
 
 ## Roles and components
 

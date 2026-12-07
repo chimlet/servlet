@@ -1,6 +1,6 @@
 [package]
 name = "servlet-api"
-description = "Axum validation, cursor pagination, and Recourse OpenAPI helpers"
+description = "Axum validation, pagination, OpenAPI, and tenant rate limiting for Servlet"
 version = "0.1.0"
 edition.workspace = true
 rust-version.workspace = true
