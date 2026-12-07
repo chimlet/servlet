@@ -14,6 +14,8 @@ pub enum Error {
     Database(sqlx::Error),
     /// A PostgreSQL operation passed its configured deadline.
     DatabaseTimeout(&'static str),
+    /// The worker requires the queue eligibility index migration.
+    EligibilityMigrationRequired,
     /// The worker configuration is invalid.
     InvalidWorkerConfig(&'static str),
 }
@@ -27,6 +29,9 @@ impl fmt::Display for Error {
             Self::Database(_) => formatter.write_str("PostgreSQL job operation failed"),
             Self::DatabaseTimeout(operation) => {
                 write!(formatter, "PostgreSQL job operation timed out: {operation}")
+            }
+            Self::EligibilityMigrationRequired => {
+                formatter.write_str("apply the job eligibility migration before starting workers")
             }
             Self::InvalidWorkerConfig(reason) => {
                 write!(formatter, "invalid job worker configuration: {reason}")

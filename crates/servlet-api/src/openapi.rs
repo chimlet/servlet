@@ -256,7 +256,7 @@ fn rebase(schema: &mut Value, pointer: &str) -> Result<(), OpenApiError> {
     // JSON Schema traversal excludes annotation data such as examples and defaults.
     for (keyword, child) in schema {
         match keyword.as_str() {
-            "$defs" | "properties" | "patternProperties" | "dependentSchemas" => {
+            "$defs" | "definitions" | "properties" | "patternProperties" | "dependentSchemas" => {
                 if let Some(children) = child.as_object_mut() {
                     for schema in children.values_mut() {
                         rebase(schema, pointer)?;
@@ -314,9 +314,17 @@ mod tests {
                 "type": "object",
                 "properties": {
                     "child": { "$ref": "#" },
-                    "value": { "$ref": "#/$defs/Value" }
+                    "value": { "$ref": "#/$defs/Value" },
+                    "legacy": { "$ref": "#/definitions/Legacy" }
                 },
                 "$defs": { "Value": { "type": "string" } },
+                "definitions": {
+                    "Legacy": {
+                        "type": "object",
+                        "properties": { "name": { "$ref": "#/definitions/Name" } }
+                    },
+                    "Name": { "type": "string" }
+                },
                 "examples": [{ "$ref": "#/$defs/Value" }]
             })
         }
@@ -371,6 +379,14 @@ mod tests {
             "#/components/schemas/Tree/$defs/Value"
         );
         assert_eq!(tree["examples"][0]["$ref"], "#/$defs/Value");
+
+        let document = json!({ "components": output, "$ref": reference["$ref"] });
+        let validator = jsonschema::draft202012::new(&document).unwrap();
+        assert!(validator.is_valid(&json!({
+            "child": { "value": "nested" },
+            "legacy": { "name": "valid" }
+        })));
+        assert!(!validator.is_valid(&json!({ "legacy": { "name": 42 } })));
     }
 
     #[test]

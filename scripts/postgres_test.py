@@ -86,7 +86,7 @@ def main():
         run(["cargo", "test", "--locked", "-p", "servlet", "--all-features", "--test", "postgres",
              "--", "--ignored", "--test-threads=1"], "tests.log", timeout=240)
         run(["cargo", "test", "--locked", "-p", "servlet-jobs", "--test", "postgres",
-             "--", "--ignored"], "jobs-tests.log", timeout=240)
+             "--", "--ignored", "--test-threads=1"], "jobs-tests.log", timeout=240)
         report.update(passed=True, seconds=time.monotonic() - began)
     finally:
         stopped = not started

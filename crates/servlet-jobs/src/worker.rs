@@ -8,7 +8,7 @@ use servlet::{
     time::{Instant, timeout, timeout_at},
 };
 
-use crate::{Error, Queue};
+use crate::{Error, Queue, queue::ClaimOutcome};
 
 /// A claimed job passed to the worker's handler.
 #[derive(Debug)]
@@ -111,7 +111,7 @@ impl<T: DeserializeOwned> Queue<T> {
     /// Run a queue handler inside a Servlet worker until shutdown.
     ///
     /// Register this future with `App::worker_with_state` or `App::worker`. The
-    /// worker becomes ready after checking the queue schema. Each runner claims at
+    /// worker checks the queue schema and eligibility index before readiness. It claims at
     /// most one job at a time. Handler errors and timeouts retry up to the limit,
     /// and unreadable payloads fail permanently. Database errors and panics reach
     /// the Servlet supervisor.
@@ -169,8 +169,10 @@ impl<T: DeserializeOwned> Queue<T> {
         )
         .await
         .map_err(|_| Error::DatabaseTimeout("claim"))??;
-        let Some(claim) = claim else {
-            return Ok(PollOutcome::Idle);
+        let claim = match claim {
+            ClaimOutcome::Idle => return Ok(PollOutcome::Idle),
+            ClaimOutcome::Reaped => return Ok(PollOutcome::Worked),
+            ClaimOutcome::Claimed(claim) => claim,
         };
         // A claim already underway is part of the attempt's drain window.
         let payload = serde_json::from_str(&claim.payload);

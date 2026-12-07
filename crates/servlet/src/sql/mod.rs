@@ -23,6 +23,7 @@ mod session;
 
 pub use config::{PgConfig, PgLimits, PgReadiness, PgTls};
 pub use error::PgError;
+pub use lease::with_connection;
 pub use listener::{PgListenEvent, PgNotification, PgNotifications};
 pub use operation_error::{PgFallibleOperationError, PgOperationError};
 pub use operations::{OperationFuture, PgOperation, PgOperations};

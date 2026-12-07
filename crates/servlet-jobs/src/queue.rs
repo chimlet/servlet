@@ -1,7 +1,8 @@
 use std::{io, marker::PhantomData};
 
 use serde::Serialize;
-use sqlx::{PgPool, Postgres, Transaction};
+use servlet::sql::with_connection;
+use sqlx::{Connection, PgPool, Postgres, Transaction};
 
 use crate::Error;
 
@@ -77,14 +78,32 @@ impl<T> Queue<T> {
     }
 
     pub(crate) async fn check_schema(&self) -> Result<(), Error> {
-        sqlx::query(
-            "SELECT id, queue, payload, status, attempt, available_at, lease_expires_at,
-                    finished_at, failure_reason
-             FROM servlet_jobs.jobs
-             LIMIT 0",
-        )
-        .execute(&self.pool)
+        let indexed: bool = with_connection(&self.pool, |connection| {
+            Box::pin(async move {
+                sqlx::query(
+                    "SELECT id, queue, payload, status, attempt, available_at, lease_expires_at,
+                            finished_at, failure_reason
+                     FROM servlet_jobs.jobs
+                     LIMIT 0",
+                )
+                .execute(&mut *connection)
+                .await?;
+                sqlx::query_scalar(
+                    "SELECT EXISTS (
+                         SELECT 1 FROM pg_catalog.pg_index
+                         WHERE indexrelid = pg_catalog.to_regclass('servlet_jobs.jobs_eligible')
+                           AND indrelid = 'servlet_jobs.jobs'::regclass
+                           AND indisvalid
+                     )",
+                )
+                .fetch_one(connection)
+                .await
+            })
+        })
         .await?;
+        if !indexed {
+            return Err(Error::EligibilityMigrationRequired);
+        }
         Ok(())
     }
 
@@ -92,77 +111,61 @@ impl<T> Queue<T> {
         &self,
         lease_ms: i64,
         max_attempts: i32,
-    ) -> Result<Option<Claim>, Error> {
-        // The exhausted and runnable sets have disjoint attempt counts. Reap
-        // at most one exhausted job per poll, even when no job can run.
-        let mut transaction = self.pool.begin().await?;
-        let row = sqlx::query_as::<_, (i64, i32, String)>(
-            "WITH exhausted AS (
-                 SELECT id
-                 FROM servlet_jobs.jobs
-                 WHERE queue = $1 AND attempt >= $3
-                   AND ((status = 'pending' AND available_at <= statement_timestamp())
-                     OR (status = 'running' AND lease_expires_at <= statement_timestamp()))
-                 ORDER BY COALESCE(lease_expires_at, available_at), id
-                 LIMIT 1 FOR UPDATE SKIP LOCKED
-             ), reaped AS (
-                 UPDATE servlet_jobs.jobs AS job
-                 SET status = 'failed', lease_expires_at = NULL,
-                     finished_at = clock_timestamp(),
-                     failure_reason = CASE WHEN job.status = 'running' THEN 'lease_expired'
-                                          ELSE 'attempts_exhausted' END
-                 FROM exhausted
-                 WHERE job.id = exhausted.id
-             ), runnable AS (
-                 SELECT id
-                 FROM servlet_jobs.jobs
-                 WHERE queue = $1 AND attempt < $3
-                   AND ((status = 'pending' AND available_at <= statement_timestamp())
-                     OR (status = 'running' AND lease_expires_at <= statement_timestamp()))
-                 ORDER BY available_at, id
-                 LIMIT 1 FOR UPDATE SKIP LOCKED
-             )
-             UPDATE servlet_jobs.jobs AS job
-             SET status = 'running', attempt = job.attempt + 1,
-                 lease_expires_at = clock_timestamp() + $2::bigint * INTERVAL '1 millisecond'
-             FROM runnable
-             WHERE job.id = runnable.id
-             RETURNING job.id, job.attempt, job.payload",
-        )
-        .bind(&self.name)
-        .bind(lease_ms)
-        .bind(max_attempts)
-        .fetch_optional(&mut *transaction)
+    ) -> Result<ClaimOutcome, Error> {
+        let queue = self.name.clone();
+        let row = with_connection(&self.pool, move |connection| {
+            Box::pin(async move {
+                let mut transaction = connection.begin().await?;
+                let row =
+                    sqlx::query_as::<_, (i64, i32, Option<String>)>(include_str!("claim.sql"))
+                        .bind(queue)
+                        .bind(lease_ms)
+                        .bind(max_attempts)
+                        .fetch_optional(&mut *transaction)
+                        .await?;
+                transaction.commit().await?;
+                Ok(row)
+            })
+        })
         .await?;
-        transaction.commit().await?;
 
-        Ok(row.map(|(id, attempt, payload)| Claim {
-            id,
-            attempt,
-            payload,
-        }))
+        Ok(match row {
+            Some((id, attempt, Some(payload))) => ClaimOutcome::Claimed(Claim {
+                id,
+                attempt,
+                payload,
+            }),
+            Some((_, _, None)) => ClaimOutcome::Reaped,
+            None => ClaimOutcome::Idle,
+        })
     }
 
     pub(crate) async fn complete(&self, claim: &Claim) -> Result<bool, Error> {
         // Check the expiry after obtaining the row lock. A blocked updater
         // must not finish a claim that expired while waiting for the lock.
-        let result = sqlx::query(
-            "WITH locked AS MATERIALIZED (
-                 SELECT id, lease_expires_at
-                 FROM servlet_jobs.jobs
-                 WHERE queue = $1 AND id = $2 AND attempt = $3 AND status = 'running'
-                 FOR UPDATE
-             )
-             UPDATE servlet_jobs.jobs AS job
-             SET status = 'completed', lease_expires_at = NULL,
-                 finished_at = clock_timestamp(), failure_reason = NULL
-             FROM locked
-             WHERE job.id = locked.id AND locked.lease_expires_at > clock_timestamp()",
-        )
-        .bind(&self.name)
-        .bind(claim.id)
-        .bind(claim.attempt)
-        .execute(&self.pool)
+        let queue = self.name.clone();
+        let (id, attempt) = (claim.id, claim.attempt);
+        let result = with_connection(&self.pool, move |connection| {
+            Box::pin(
+                sqlx::query(
+                    "WITH locked AS MATERIALIZED (
+                             SELECT id, lease_expires_at
+                             FROM servlet_jobs.jobs
+                             WHERE queue = $1 AND id = $2 AND attempt = $3 AND status = 'running'
+                             FOR UPDATE
+                         )
+                         UPDATE servlet_jobs.jobs AS job
+                         SET status = 'completed', lease_expires_at = NULL,
+                             finished_at = clock_timestamp(), failure_reason = NULL
+                         FROM locked
+                         WHERE job.id = locked.id AND locked.lease_expires_at > clock_timestamp()",
+                )
+                .bind(queue)
+                .bind(id)
+                .bind(attempt)
+                .execute(connection),
+            )
+        })
         .await?;
 
         Ok(result.rows_affected() == 1)
@@ -174,35 +177,47 @@ impl<T> Queue<T> {
         retry_after_ms: Option<i64>,
         reason: &'static str,
     ) -> Result<bool, Error> {
-        let result = sqlx::query(
-            "WITH locked AS MATERIALIZED (
-                 SELECT id, lease_expires_at
-                 FROM servlet_jobs.jobs
-                 WHERE queue = $1 AND id = $2 AND attempt = $3 AND status = 'running'
-                 FOR UPDATE
-             )
-             UPDATE servlet_jobs.jobs AS job
-             SET status = CASE WHEN $4::bigint IS NULL THEN 'failed' ELSE 'pending' END,
-                 available_at = COALESCE(
-                     clock_timestamp() + $4::bigint * INTERVAL '1 millisecond',
-                     available_at
-                 ),
-                 lease_expires_at = NULL,
-                 finished_at = CASE WHEN $4::bigint IS NULL THEN clock_timestamp() END,
-                 failure_reason = $5
-             FROM locked
-             WHERE job.id = locked.id AND locked.lease_expires_at > clock_timestamp()",
-        )
-        .bind(&self.name)
-        .bind(claim.id)
-        .bind(claim.attempt)
-        .bind(retry_after_ms)
-        .bind(reason)
-        .execute(&self.pool)
+        let queue = self.name.clone();
+        let (id, attempt) = (claim.id, claim.attempt);
+        let result = with_connection(&self.pool, move |connection| {
+            Box::pin(
+                sqlx::query(
+                    "WITH locked AS MATERIALIZED (
+                             SELECT id, lease_expires_at
+                             FROM servlet_jobs.jobs
+                             WHERE queue = $1 AND id = $2 AND attempt = $3 AND status = 'running'
+                             FOR UPDATE
+                         )
+                         UPDATE servlet_jobs.jobs AS job
+                         SET status = CASE WHEN $4::bigint IS NULL THEN 'failed' ELSE 'pending' END,
+                             available_at = COALESCE(
+                                 clock_timestamp() + $4::bigint * INTERVAL '1 millisecond',
+                                 available_at
+                             ),
+                             lease_expires_at = NULL,
+                             finished_at = CASE WHEN $4::bigint IS NULL THEN clock_timestamp() END,
+                             failure_reason = $5
+                         FROM locked
+                         WHERE job.id = locked.id AND locked.lease_expires_at > clock_timestamp()",
+                )
+                .bind(queue)
+                .bind(id)
+                .bind(attempt)
+                .bind(retry_after_ms)
+                .bind(reason)
+                .execute(connection),
+            )
+        })
         .await?;
 
         Ok(result.rows_affected() == 1)
     }
+}
+
+pub(crate) enum ClaimOutcome {
+    Idle,
+    Reaped,
+    Claimed(Claim),
 }
 
 pub(crate) struct Claim {

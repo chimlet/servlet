@@ -17,11 +17,16 @@ use servlet::{
     task,
     time::{sleep, timeout},
 };
-use servlet_jobs::{Job, MIGRATION, Queue, WorkerConfig};
+use servlet_jobs::{ELIGIBILITY_MIGRATION, Job, MIGRATION, Queue, WorkerConfig};
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
 };
+
+#[path = "postgres/claim_plan.rs"]
+mod claim_plan;
+#[path = "postgres/cleanup.rs"]
+mod cleanup;
 
 const WAIT: Duration = Duration::from_secs(8);
 const FIXTURE: &str = "requires isolated PostgreSQL; python3 -B scripts/postgres_test.py";
@@ -69,6 +74,17 @@ async fn fixture() -> PgPool {
     if !migrated {
         sqlx::raw_sql(MIGRATION).execute(&mut *tx).await.unwrap();
     }
+    let indexed: bool =
+        sqlx::query_scalar("SELECT to_regclass('servlet_jobs.jobs_eligible') IS NOT NULL")
+            .fetch_one(&mut *tx)
+            .await
+            .unwrap();
+    if !indexed {
+        sqlx::raw_sql(ELIGIBILITY_MIGRATION)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
     sqlx::query("CREATE TABLE IF NOT EXISTS servlet_jobs.fixture_issues (name TEXT PRIMARY KEY)")
         .execute(&mut *tx)
         .await
@@ -108,20 +124,23 @@ async fn enqueue(pool: &PgPool, queue: &Queue<Payload>, message: &str) -> i64 {
     id
 }
 
-fn app<F, Fut>(queue: Queue<Payload>, role: Role, config: WorkerConfig, handler: F) -> App
-where
-    F: Fn(Job<Payload>) -> Fut + Send + Sync + 'static,
-    Fut: Future<Output = task::Result> + Send + 'static,
-{
+fn settings() -> AppConfig {
     let mut settings = AppConfig::default();
     settings.bind = "127.0.0.1:0".parse().unwrap();
     settings.admin_bind = Some("127.0.0.1:0".parse().unwrap());
     settings.startup_timeout = Duration::from_secs(5);
     settings.shutdown_timeout = Duration::from_secs(4);
     settings.cleanup_reserve = Duration::from_millis(250);
+    settings
+}
 
+fn app<F, Fut>(queue: Queue<Payload>, role: Role, config: WorkerConfig, handler: F) -> App
+where
+    F: Fn(Job<Payload>) -> Fut + Send + Sync + 'static,
+    Fut: Future<Output = task::Result> + Send + 'static,
+{
     App::<Queue<Payload>>::new("jobs-fixture")
-        .config(settings)
+        .config(settings())
         .with_role(role)
         .worker_with_state("delivery", move |queue, ctx| async move {
             queue.run(&ctx, config, handler).await
