@@ -1,0 +1,266 @@
+use std::{io, marker::PhantomData};
+
+use serde::Serialize;
+use sqlx::{PgPool, Postgres, Transaction};
+
+use crate::Error;
+
+const MAX_PAYLOAD_BYTES: usize = 64 * 1024;
+
+/// A named PostgreSQL queue for payloads of type `T`.
+///
+/// Producers and workers must use the same name and compatible payload types.
+/// Give incompatible payload versions distinct queue names.
+pub struct Queue<T> {
+    pool: PgPool,
+    name: String,
+    payload: PhantomData<fn() -> T>,
+}
+
+impl<T> Clone for Queue<T> {
+    fn clone(&self) -> Self {
+        Self {
+            pool: self.pool.clone(),
+            name: self.name.clone(),
+            payload: PhantomData,
+        }
+    }
+}
+
+impl<T> Queue<T> {
+    /// Create a handle for a named queue. Names are 1 to 64 ASCII letters,
+    /// digits, periods, underscores, or hyphens.
+    pub fn new(pool: PgPool, name: impl Into<String>) -> Result<Self, Error> {
+        let name = name.into();
+        if !(1..=64).contains(&name.len())
+            || !name
+                .bytes()
+                .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'.' | b'_' | b'-'))
+        {
+            return Err(Error::InvalidQueueName);
+        }
+        Ok(Self {
+            pool,
+            name,
+            payload: PhantomData,
+        })
+    }
+
+    /// Insert a job in the caller's existing PostgreSQL transaction.
+    ///
+    /// Use a transaction from the same database as the queue's pool. The job
+    /// becomes visible to workers when the caller commits. A rollback removes
+    /// both the job and the caller's other changes. The returned ID is useful
+    /// as a stable identifier across attempts once the transaction commits.
+    ///
+    /// The JSON payload is capped at 64 KiB before the insert. The caller owns
+    /// the deadline and transaction error handling for this operation.
+    pub async fn enqueue(
+        &self,
+        transaction: &mut Transaction<'_, Postgres>,
+        payload: &T,
+    ) -> Result<i64, Error>
+    where
+        T: Serialize,
+    {
+        let payload = encode(payload)?;
+        let id = sqlx::query_scalar(
+            "INSERT INTO servlet_jobs.jobs (queue, payload)
+             VALUES ($1, $2)
+             RETURNING id",
+        )
+        .bind(&self.name)
+        .bind(payload)
+        .fetch_one(&mut **transaction)
+        .await?;
+        Ok(id)
+    }
+
+    pub(crate) async fn check_schema(&self) -> Result<(), Error> {
+        sqlx::query(
+            "SELECT id, queue, payload, status, attempt, available_at, lease_expires_at,
+                    finished_at, failure_reason
+             FROM servlet_jobs.jobs
+             LIMIT 0",
+        )
+        .execute(&self.pool)
+        .await?;
+        Ok(())
+    }
+
+    pub(crate) async fn claim(
+        &self,
+        lease_ms: i64,
+        max_attempts: i32,
+    ) -> Result<Option<Claim>, Error> {
+        // The exhausted and runnable sets have disjoint attempt counts. Reap
+        // at most one exhausted job per poll, even when no job can run.
+        let mut transaction = self.pool.begin().await?;
+        let row = sqlx::query_as::<_, (i64, i32, String)>(
+            "WITH exhausted AS (
+                 SELECT id
+                 FROM servlet_jobs.jobs
+                 WHERE queue = $1 AND attempt >= $3
+                   AND ((status = 'pending' AND available_at <= statement_timestamp())
+                     OR (status = 'running' AND lease_expires_at <= statement_timestamp()))
+                 ORDER BY COALESCE(lease_expires_at, available_at), id
+                 LIMIT 1 FOR UPDATE SKIP LOCKED
+             ), reaped AS (
+                 UPDATE servlet_jobs.jobs AS job
+                 SET status = 'failed', lease_expires_at = NULL,
+                     finished_at = clock_timestamp(),
+                     failure_reason = CASE WHEN job.status = 'running' THEN 'lease_expired'
+                                          ELSE 'attempts_exhausted' END
+                 FROM exhausted
+                 WHERE job.id = exhausted.id
+             ), runnable AS (
+                 SELECT id
+                 FROM servlet_jobs.jobs
+                 WHERE queue = $1 AND attempt < $3
+                   AND ((status = 'pending' AND available_at <= statement_timestamp())
+                     OR (status = 'running' AND lease_expires_at <= statement_timestamp()))
+                 ORDER BY available_at, id
+                 LIMIT 1 FOR UPDATE SKIP LOCKED
+             )
+             UPDATE servlet_jobs.jobs AS job
+             SET status = 'running', attempt = job.attempt + 1,
+                 lease_expires_at = clock_timestamp() + $2::bigint * INTERVAL '1 millisecond'
+             FROM runnable
+             WHERE job.id = runnable.id
+             RETURNING job.id, job.attempt, job.payload",
+        )
+        .bind(&self.name)
+        .bind(lease_ms)
+        .bind(max_attempts)
+        .fetch_optional(&mut *transaction)
+        .await?;
+        transaction.commit().await?;
+
+        Ok(row.map(|(id, attempt, payload)| Claim {
+            id,
+            attempt,
+            payload,
+        }))
+    }
+
+    pub(crate) async fn complete(&self, claim: &Claim) -> Result<bool, Error> {
+        // Check the expiry after obtaining the row lock. A blocked updater
+        // must not finish a claim that expired while waiting for the lock.
+        let result = sqlx::query(
+            "WITH locked AS MATERIALIZED (
+                 SELECT id, lease_expires_at
+                 FROM servlet_jobs.jobs
+                 WHERE queue = $1 AND id = $2 AND attempt = $3 AND status = 'running'
+                 FOR UPDATE
+             )
+             UPDATE servlet_jobs.jobs AS job
+             SET status = 'completed', lease_expires_at = NULL,
+                 finished_at = clock_timestamp(), failure_reason = NULL
+             FROM locked
+             WHERE job.id = locked.id AND locked.lease_expires_at > clock_timestamp()",
+        )
+        .bind(&self.name)
+        .bind(claim.id)
+        .bind(claim.attempt)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(result.rows_affected() == 1)
+    }
+
+    pub(crate) async fn fail(
+        &self,
+        claim: &Claim,
+        retry_after_ms: Option<i64>,
+        reason: &'static str,
+    ) -> Result<bool, Error> {
+        let result = sqlx::query(
+            "WITH locked AS MATERIALIZED (
+                 SELECT id, lease_expires_at
+                 FROM servlet_jobs.jobs
+                 WHERE queue = $1 AND id = $2 AND attempt = $3 AND status = 'running'
+                 FOR UPDATE
+             )
+             UPDATE servlet_jobs.jobs AS job
+             SET status = CASE WHEN $4::bigint IS NULL THEN 'failed' ELSE 'pending' END,
+                 available_at = COALESCE(
+                     clock_timestamp() + $4::bigint * INTERVAL '1 millisecond',
+                     available_at
+                 ),
+                 lease_expires_at = NULL,
+                 finished_at = CASE WHEN $4::bigint IS NULL THEN clock_timestamp() END,
+                 failure_reason = $5
+             FROM locked
+             WHERE job.id = locked.id AND locked.lease_expires_at > clock_timestamp()",
+        )
+        .bind(&self.name)
+        .bind(claim.id)
+        .bind(claim.attempt)
+        .bind(retry_after_ms)
+        .bind(reason)
+        .execute(&self.pool)
+        .await?;
+
+        Ok(result.rows_affected() == 1)
+    }
+}
+
+pub(crate) struct Claim {
+    pub(crate) id: i64,
+    pub(crate) attempt: i32,
+    pub(crate) payload: String,
+}
+
+#[derive(Default)]
+struct Payload {
+    bytes: Vec<u8>,
+    oversized: bool,
+}
+
+impl io::Write for Payload {
+    fn write(&mut self, chunk: &[u8]) -> io::Result<usize> {
+        if self.oversized || chunk.len() > MAX_PAYLOAD_BYTES - self.bytes.len() {
+            self.oversized = true;
+            return Err(io::Error::other("job payload exceeds configured maximum"));
+        }
+        self.bytes.extend_from_slice(chunk);
+        Ok(chunk.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn encode<T: Serialize>(value: &T) -> Result<String, Error> {
+    let mut payload = Payload::default();
+    let result = serde_json::to_writer(&mut payload, value);
+    if payload.oversized {
+        return Err(Error::PayloadTooLarge);
+    }
+    result.map_err(Error::Encode)?;
+    let encoded = String::from_utf8(payload.bytes).map_err(|error| {
+        Error::Encode(serde_json::Error::io(io::Error::new(
+            io::ErrorKind::InvalidData,
+            error.utf8_error(),
+        )))
+    })?;
+    Ok(encoded)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{Error, MAX_PAYLOAD_BYTES, encode};
+
+    #[test]
+    fn encoded_payload_limit_includes_json_syntax() {
+        let exactly_at_limit = "x".repeat(MAX_PAYLOAD_BYTES - 2);
+        assert_eq!(encode(&exactly_at_limit).unwrap().len(), MAX_PAYLOAD_BYTES);
+
+        let one_byte_over = "x".repeat(MAX_PAYLOAD_BYTES - 1);
+        assert!(matches!(
+            encode(&one_byte_over),
+            Err(Error::PayloadTooLarge)
+        ));
+    }
+}

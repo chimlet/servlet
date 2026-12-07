@@ -2340,6 +2340,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "servlet-jobs"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "servlet",
+ "sqlx",
+]
+
+[[package]]
 name = "servlet-macros"
 version = "2.0.0"
 dependencies = [

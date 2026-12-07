@@ -156,6 +156,8 @@ running.wait().await?;
 | `otel` | OpenTelemetry trace export over OTLP/HTTP |
 | `recourse` | Typed HTTP errors with request IDs |
 
+For durable PostgreSQL work, see [Servlet Jobs](crates/servlet-jobs/README.md).
+
 <details>
 <summary>Dependency versions</summary>
 

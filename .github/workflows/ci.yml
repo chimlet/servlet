@@ -51,7 +51,7 @@ jobs:
       - name: Clippy
         run: cargo clippy --locked --workspace --all-targets --all-features -- -D warnings
       - name: Build packages
-        run: cargo package --locked --all-features -p servlet-macros -p servlet
+        run: cargo package --locked --all-features -p servlet-macros -p servlet -p servlet-jobs
 
   msrv:
     name: Minimum supported Rust
