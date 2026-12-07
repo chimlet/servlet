@@ -129,6 +129,7 @@ async fn timed_out_completion_releases_managed_pool_while_waiting_for_a_row_lock
     assert!(managed_pool.is_closed());
     assert_eq!(managed_pool.size(), 0);
 
-    locker.rollback().await.unwrap();
+    // PostgreSQL can finish the submitted update after the row lock is released.
     assert_eq!(state(&fixture_pool, job_id).await, ("running".into(), 1));
+    locker.rollback().await.unwrap();
 }
