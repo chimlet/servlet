@@ -6,6 +6,11 @@ on:
   push:
     branches: [main]
   workflow_dispatch:
+    inputs:
+      self_hosted:
+        description: Run Linux jobs on the self-hosted runner (dev only)
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -23,7 +28,10 @@ env:
 jobs:
   test:
     name: Tests (${{ matrix.os }})
-    runs-on: ${{ matrix.os }}
+    runs-on: >-
+      ${{ fromJSON(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' &&
+      inputs.self_hosted && matrix.os == 'ubuntu-24.04' && '["self-hosted","linux","x64"]' ||
+      format('["{0}"]', matrix.os)) }}
     timeout-minutes: 25
     strategy:
       fail-fast: false
@@ -40,7 +48,9 @@ jobs:
 
   quality:
     name: Format, lint, and package
-    runs-on: ubuntu-24.04
+    runs-on: &linux-runner >-
+      ${{ fromJSON(github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/dev' &&
+      inputs.self_hosted && '["self-hosted","linux","x64"]' || '["ubuntu-24.04"]') }}
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -55,7 +65,7 @@ jobs:
 
   msrv:
     name: Minimum supported Rust
-    runs-on: ubuntu-24.04
+    runs-on: *linux-runner
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,7 +82,7 @@ jobs:
 
   integration:
     name: Linux integration
-    runs-on: ubuntu-24.04
+    runs-on: *linux-runner
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
