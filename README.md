@@ -7,7 +7,7 @@
 <p align="center">
   <a href="https://docs.rs/servlet">API docs</a> ·
   <a href="https://crates.io/crates/servlet">crates.io</a> ·
-  <a href="https://github.com/chimlet/servlet/releases">Releases</a>
+  <a href="https://github.com/tautonym/servlet/releases">Releases</a>
 </p>
 
 ## Quick start
@@ -17,7 +17,7 @@ Create a project with Rust 1.97 or later.
 ```sh
 cargo new hello-servlet
 cd hello-servlet
-cargo add servlet@1.2.0
+cargo add servlet@2.0.0
 ```
 
 Save this as `src/main.rs`.
@@ -91,7 +91,7 @@ Set `SERVLET_ADMIN_BIND=127.0.0.1:9090` to enable the admin listener in any role
 | `/live` | Process liveness |
 | `/ready` | Readiness for traffic |
 | `/metrics` | Prometheus metrics |
-| `/about` | Build metadata on `main` |
+| `/about` | Application and build metadata |
 
 <details>
 <summary>About response</summary>
