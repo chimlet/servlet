@@ -2276,7 +2276,7 @@ dependencies = [
 
 [[package]]
 name = "servlet"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "async-compression",
  "async-trait",
@@ -2330,27 +2330,28 @@ dependencies = [
  "schemars",
  "serde",
  "serde_json",
+ "serde_path_to_error",
  "servlet",
  "sha2",
 ]
 
 [[package]]
 name = "servlet-fixture-process"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "servlet",
 ]
 
 [[package]]
 name = "servlet-fixture-renamed"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "servlet",
 ]
 
 [[package]]
 name = "servlet-fixture-single"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "servlet",
 ]
@@ -2367,7 +2368,7 @@ dependencies = [
 
 [[package]]
 name = "servlet-macros"
-version = "2.0.0"
+version = "2.1.0"
 dependencies = [
  "proc-macro2",
  "quote",

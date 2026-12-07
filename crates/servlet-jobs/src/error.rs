@@ -16,6 +16,8 @@ pub enum Error {
     DatabaseTimeout(&'static str),
     /// The worker requires the queue eligibility index migration.
     EligibilityMigrationRequired,
+    /// The worker requires the durable dispatch checkpoint migration.
+    DispatchMigrationRequired,
     /// The worker configuration is invalid.
     InvalidWorkerConfig(&'static str),
 }
@@ -32,6 +34,9 @@ impl fmt::Display for Error {
             }
             Self::EligibilityMigrationRequired => {
                 formatter.write_str("apply the job eligibility migration before starting workers")
+            }
+            Self::DispatchMigrationRequired => {
+                formatter.write_str("apply the job dispatch migration before starting workers")
             }
             Self::InvalidWorkerConfig(reason) => {
                 write!(formatter, "invalid job worker configuration: {reason}")

@@ -17,11 +17,12 @@ recourse-axum.workspace = true
 schemars = "1.2"
 serde.workspace = true
 serde_json.workspace = true
+serde_path_to_error = "0.1"
 sha2 = "0.11"
 
 [dev-dependencies]
 jsonschema = { version = "0.49.9", default-features = false }
-servlet = { path = "../servlet", version = "2.0", features = ["recourse"] }
+servlet = { path = "../servlet", version = "2.1", features = ["recourse"] }
 
 [lints]
 workspace = true

@@ -17,7 +17,7 @@ Create a project with Rust 1.97 or later.
 ```sh
 cargo new hello-servlet
 cd hello-servlet
-cargo add servlet@2.0.0
+cargo add servlet@2.1.0
 ```
 
 Save this as `src/main.rs`.

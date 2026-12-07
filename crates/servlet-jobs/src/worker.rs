@@ -8,7 +8,7 @@ use servlet::{
     time::{Instant, timeout, timeout_at},
 };
 
-use crate::{Error, Queue, queue::ClaimOutcome};
+use crate::{DispatchCheckpoint, DispatchOutcome, Error, Queue, queue::ClaimOutcome};
 
 /// A claimed job passed to the worker's handler.
 #[derive(Debug)]
@@ -111,7 +111,7 @@ impl<T: DeserializeOwned> Queue<T> {
     /// Run a queue handler inside a Servlet worker until shutdown.
     ///
     /// Register this future with `App::worker_with_state` or `App::worker`. The
-    /// worker checks the queue schema and eligibility index before readiness. It claims at
+    /// worker checks the queue migrations before readiness. It claims at
     /// most one job at a time. Handler errors and timeouts retry up to the limit,
     /// and unreadable payloads fail permanently. Database errors and panics reach
     /// the Servlet supervisor.
@@ -130,6 +130,51 @@ impl<T: DeserializeOwned> Queue<T> {
     where
         H: Fn(Job<T>) -> Fut + Sync,
         Fut: Future<Output = task::Result>,
+    {
+        self.run_handler(ctx, config, |job| {
+            let attempt = handler(job);
+            async move { attempt.await.map(|()| DispatchOutcome::Completed) }
+        })
+        .await
+    }
+
+    /// Run a handler that can checkpoint one external effect per job.
+    ///
+    /// Use [DispatchCheckpoint::mark_dispatched] immediately before the effect.
+    /// If a committed checkpoint is followed by a handler error, timeout, or
+    /// lease expiry, the job reaches `unknown` and the worker stops retrying it.
+    /// The handler can also return [DispatchOutcome::Unknown] explicitly.
+    /// An error before the checkpoint uses the ordinary retry policy.
+    ///
+    /// Run every replica consuming this queue with this handler before
+    /// enabling checkpointed work. Use a separate queue name when rolling
+    /// out dispatch handlers alongside older handlers.
+    pub async fn run_with_dispatch<H, Fut>(
+        &self,
+        ctx: &WorkerContext,
+        config: WorkerConfig,
+        handler: H,
+    ) -> task::Result
+    where
+        H: Fn(Job<T>, DispatchCheckpoint) -> Fut + Sync,
+        Fut: Future<Output = Result<DispatchOutcome, task::BoxError>>,
+    {
+        self.run_handler(ctx, config, |job| {
+            let checkpoint = DispatchCheckpoint::new(self.name(), job.id, job.attempt);
+            handler(job, checkpoint)
+        })
+        .await
+    }
+
+    async fn run_handler<H, Fut>(
+        &self,
+        ctx: &WorkerContext,
+        config: WorkerConfig,
+        handler: H,
+    ) -> task::Result
+    where
+        H: Fn(Job<T>) -> Fut + Sync,
+        Fut: Future<Output = Result<DispatchOutcome, task::BoxError>>,
     {
         let options = RunConfig::validate(config)?;
         timeout(config.database_timeout, self.check_schema())
@@ -155,7 +200,7 @@ impl<T: DeserializeOwned> Queue<T> {
     ) -> Result<PollOutcome, task::BoxError>
     where
         H: Fn(Job<T>) -> Fut + Sync,
-        Fut: Future<Output = task::Result>,
+        Fut: Future<Output = Result<DispatchOutcome, task::BoxError>>,
     {
         if ctx.shutdown().is_requested() {
             return Ok(PollOutcome::Idle);
@@ -194,7 +239,7 @@ impl<T: DeserializeOwned> Queue<T> {
                         payload,
                     };
                     match timeout_at(cutoff, async { handler(job).await }).await {
-                        Ok(Ok(())) if Instant::now() < cutoff => Ok(()),
+                        Ok(Ok(outcome)) if Instant::now() < cutoff => Ok(outcome),
                         Ok(Err(_)) if Instant::now() < cutoff => Err("handler_error"),
                         _ => Err("attempt_timeout"),
                     }
@@ -203,30 +248,32 @@ impl<T: DeserializeOwned> Queue<T> {
             Err(_) => Err("invalid_payload"),
         };
 
-        let (recorded, outcome) = match result {
-            Ok(()) => (
-                timeout(config.database_timeout, self.complete(&claim))
-                    .await
-                    .map_err(|_| Error::DatabaseTimeout("complete"))??,
-                "completed",
-            ),
-            Err(reason) => (
-                timeout(
-                    config.database_timeout,
-                    self.fail(&claim, retry_delay, reason),
-                )
+        let recorded = if matches!(result, Ok(DispatchOutcome::Completed)) {
+            timeout(config.database_timeout, self.complete(&claim))
                 .await
-                .map_err(|_| Error::DatabaseTimeout("record failure"))??,
-                if retry_delay.is_some() {
-                    "retry_scheduled"
-                } else {
-                    "failed"
-                },
-            ),
+                .map_err(|_| Error::DatabaseTimeout("complete"))??
+                .then(|| "completed".to_owned())
+        } else {
+            let reason = result.err();
+            let force_unknown = reason.is_none();
+            timeout(
+                config.database_timeout,
+                self.fail(
+                    &claim,
+                    retry_delay,
+                    reason.unwrap_or("handler_reported_unknown"),
+                    force_unknown,
+                ),
+            )
+            .await
+            .map_err(|_| Error::DatabaseTimeout("record failure"))??
         };
-
-        let outcome = if recorded { outcome } else { "lease_lost" };
-        if matches!(outcome, "failed" | "lease_lost") {
+        let outcome = match recorded.as_deref() {
+            Some("pending") => "retry_scheduled",
+            Some(status) => status,
+            None => "lease_lost",
+        };
+        if matches!(outcome, "failed" | "unknown" | "lease_lost") {
             servlet::warn!(
                 worker = ctx.name(),
                 job_id = claim.id,

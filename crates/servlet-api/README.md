@@ -9,7 +9,11 @@ Axum helpers for validated input, cursor pagination, and OpenAPI 3.1 with Recour
 | `encode_cursor`, `decode_cursor` | Encode a versioned position scoped to the collection, ordering, and normalized filters. |
 | `openapi::Components` | Generate schemas from Rust types and group selected Recourse errors by HTTP status. |
 
-Register the validation diagnostic in your Recourse layer. JSON media and body limit errors retain their HTTP status. Authorize each request and include the authorized collection scope in the cursor scope. Use an explicit stable sort with a unique tiebreaker, and query strictly after the decoded position.
+Register the validation diagnostic in your Recourse layer. `ValidatedJson` reports JSON type errors with a bounded field pointer when available. Media and body limit errors retain their HTTP status with an empty response by default.
+
+To keep an existing API's problem responses, implement `JsonErrorPolicy` and pass it as the third type parameter to `ValidatedJson`. The policy sees the failure kind, status or pointer, and Recourse context. It can map failures to the application's catalog or fall back to the default. Existing application extractors can call `decode_json` directly and keep their own rejection type.
+
+Authorize each request and include the authorized collection scope in the cursor scope. Use an explicit stable sort with a unique tiebreaker, and query strictly after the decoded position.
 
 ## Checks API pilot
 

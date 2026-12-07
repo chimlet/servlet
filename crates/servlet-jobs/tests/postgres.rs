@@ -17,7 +17,9 @@ use servlet::{
     task,
     time::{sleep, timeout},
 };
-use servlet_jobs::{ELIGIBILITY_MIGRATION, Job, MIGRATION, Queue, WorkerConfig};
+use servlet_jobs::{
+    DISPATCH_MIGRATION, ELIGIBILITY_MIGRATION, Job, MIGRATION, Queue, WorkerConfig,
+};
 use sqlx::{
     PgPool,
     postgres::{PgConnectOptions, PgPoolOptions, PgSslMode},
@@ -27,6 +29,8 @@ use sqlx::{
 mod claim_plan;
 #[path = "postgres/cleanup.rs"]
 mod cleanup;
+#[path = "postgres/dispatch.rs"]
+mod dispatch;
 
 const WAIT: Duration = Duration::from_secs(8);
 const FIXTURE: &str = "requires isolated PostgreSQL; python3 -B scripts/postgres_test.py";
@@ -81,6 +85,22 @@ async fn fixture() -> PgPool {
             .unwrap();
     if !indexed {
         sqlx::raw_sql(ELIGIBILITY_MIGRATION)
+            .execute(&mut *tx)
+            .await
+            .unwrap();
+    }
+    let dispatch_migrated: bool = sqlx::query_scalar(
+        "SELECT EXISTS (
+             SELECT 1 FROM pg_catalog.pg_constraint
+             WHERE conrelid = 'servlet_jobs.jobs'::regclass
+               AND conname = 'jobs_dispatch_attempt_check'
+         )",
+    )
+    .fetch_one(&mut *tx)
+    .await
+    .unwrap();
+    if !dispatch_migrated {
+        sqlx::raw_sql(DISPATCH_MIGRATION)
             .execute(&mut *tx)
             .await
             .unwrap();

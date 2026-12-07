@@ -1,14 +1,15 @@
 //! Axum extractors that render input violations as catalog-defined Recourse problems.
 
-use std::marker::PhantomData;
+use std::{borrow::Cow, error::Error, marker::PhantomData};
 
 use axum::{
     Json,
     extract::{FromRequest, FromRequestParts, Query, Request, rejection::JsonRejection},
-    http::request::Parts,
+    http::{StatusCode, request::Parts},
     response::{IntoResponse, Response},
 };
 use recourse::{
+    catalog::CatalogSpec,
     diagnostic::PublicText,
     http::{HttpPolicy, HttpProblemType},
     validation::{
@@ -17,6 +18,7 @@ use recourse::{
 };
 use recourse_axum::ProblemContext;
 use serde::de::DeserializeOwned;
+use serde_path_to_error::{Path, Segment};
 
 /// Checks a deserialized request against the application's input rules.
 pub trait Validate {
@@ -108,27 +110,80 @@ where
     }
 }
 
+/// A JSON extraction failure with public request information only.
+#[non_exhaustive]
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JsonInputError {
+    /// The body could not be parsed as JSON.
+    Syntax,
+    /// The body could not be deserialized into the request type. An empty
+    /// pointer represents the whole body when a bounded location is unavailable.
+    Data(JsonPointer),
+    /// Axum rejected the media type or could not read the body.
+    Rejected(StatusCode),
+}
+
+/// Decodes a JSON request with Axum's media type and size checks.
+///
+/// Existing application extractors can map the returned [`JsonInputError`] to
+/// their own rejection type. Use [`ValidatedJson`] to also run semantic validation.
+pub async fn decode_json<T, S>(request: Request, state: &S) -> Result<T, JsonInputError>
+where
+    S: Send + Sync,
+    T: DeserializeOwned,
+{
+    Json::<T>::from_request(request, state)
+        .await
+        .map(|Json(value)| value)
+        .map_err(|rejection| match rejection {
+            JsonRejection::JsonSyntaxError(_) => JsonInputError::Syntax,
+            JsonRejection::JsonDataError(error) => JsonInputError::Data(data_pointer(&error)),
+            other => JsonInputError::Rejected(other.status()),
+        })
+}
+
+/// Optionally maps JSON extraction failures to application-specific responses.
+///
+/// Return a catalog problem to retain an existing HTTP contract, or return
+/// `None` to use the extractor's default response. Input validation after
+/// deserialization still uses the extractor's validation diagnostic.
+pub trait JsonErrorPolicy<C: CatalogSpec> {
+    /// Maps a sanitized failure without receiving raw input or parser messages.
+    fn response(error: &JsonInputError, problems: &ProblemContext<C>) -> Option<Response>;
+}
+
+impl<C: CatalogSpec> JsonErrorPolicy<C> for () {
+    fn response(_error: &JsonInputError, _problems: &ProblemContext<C>) -> Option<Response> {
+        None
+    }
+}
+
 /// Extracts a JSON body and validates it with the application-selected diagnostic `D`.
 ///
-/// Install the matching Recourse layer and register `D` in its catalog.
-/// Use this as the last extractor in the handler. JSON syntax, type, and validation
-/// failures use `D`. Content-type and body-read failures retain Axum's HTTP status
-/// with an empty body.
-pub struct ValidatedJson<T, D>(T, PhantomData<fn() -> D>);
+/// Install the matching Recourse layer and register `D` in its catalog. Use this
+/// as the last extractor in the handler.
+///
+/// By default, JSON syntax, type, and validation failures use `D`. Syntax
+/// failures point to the whole body, and type failures can identify a field.
+/// Content-type and body-read failures retain Axum's HTTP status and have an
+/// empty response body. Supply a [`JsonErrorPolicy`] as `P` to override extraction
+/// failures for an existing API contract.
+pub struct ValidatedJson<T, D, P = ()>(T, PhantomData<fn() -> (D, P)>);
 
-impl<T, D> ValidatedJson<T, D> {
+impl<T, D, P> ValidatedJson<T, D, P> {
     /// Returns the validated input.
     pub fn into_inner(self) -> T {
         self.0
     }
 }
 
-impl<S, T, D> FromRequest<S> for ValidatedJson<T, D>
+impl<S, T, D, P> FromRequest<S> for ValidatedJson<T, D, P>
 where
     S: Send + Sync,
     T: DeserializeOwned + Validate,
     D: HttpProblemType<Evidence = ValidationEvidence>,
     <D::Policy as HttpPolicy>::Input: Default,
+    P: JsonErrorPolicy<D::Catalog>,
 {
     type Rejection = Response;
 
@@ -137,22 +192,70 @@ where
         let problems = ProblemContext::<D::Catalog>::from_request_parts(&mut parts, state)
             .await
             .map_err(IntoResponse::into_response)?;
-        let Json(value) = Json::<T>::from_request(Request::from_parts(parts, body), state)
+        let value: T = decode_json(Request::from_parts(parts, body), state)
             .await
-            .map_err(|rejection| {
-                let detail = match rejection {
-                    JsonRejection::JsonSyntaxError(_) => "The request body must be valid JSON.",
-                    JsonRejection::JsonDataError(_) => "The JSON body has an invalid structure.",
-                    other => return other.status().into_response(),
-                };
-                let violation = body_violation("", ViolationReason::InvalidFormat, detail);
-                reject_input::<D>(&problems, violation)
+            .map_err(|error| {
+                P::response(&error, &problems).unwrap_or_else(|| match error {
+                    JsonInputError::Syntax => reject_input::<D>(
+                        &problems,
+                        body_violation(
+                            "",
+                            ViolationReason::InvalidFormat,
+                            "The request body must be valid JSON.",
+                        ),
+                    ),
+                    JsonInputError::Data(pointer) => reject_input::<D>(
+                        &problems,
+                        Violation {
+                            reason: ViolationReason::InvalidFormat,
+                            detail: PublicText::from_static(
+                                "The JSON body has an invalid structure.",
+                            ),
+                            source: ViolationSource::Body { pointer },
+                        },
+                    ),
+                    JsonInputError::Rejected(status) => status.into_response(),
+                })
             })?;
         value
             .validate()
             .map_err(|evidence| problems.problem::<D>(evidence).into_response())?;
         Ok(Self(value, PhantomData))
     }
+}
+
+fn data_pointer(error: &dyn Error) -> JsonPointer {
+    let mut cause = error.source();
+    while let Some(error) = cause {
+        if let Some(error) = error.downcast_ref::<serde_path_to_error::Error<serde_json::Error>>() {
+            return path_pointer(error.path()).unwrap_or_else(|| JsonPointer::from_static(""));
+        }
+        cause = error.source();
+    }
+    JsonPointer::from_static("")
+}
+
+fn path_pointer(path: &Path) -> Option<JsonPointer> {
+    const MAX_POINTER_BYTES: usize = 128;
+
+    let mut pointer = String::new();
+    for segment in path {
+        let token = match segment {
+            Segment::Map { key } => Cow::Borrowed(key.as_str()),
+            Segment::Seq { index } => Cow::Owned(index.to_string()),
+            Segment::Enum { variant } => Cow::Borrowed(variant.as_str()),
+            Segment::Unknown => return None,
+        };
+        if pointer.len() + 1 + token.len() > MAX_POINTER_BYTES {
+            return None;
+        }
+        pointer.push('/');
+        pointer.push_str(&token.replace('~', "~0").replace('/', "~1"));
+        if pointer.len() > MAX_POINTER_BYTES {
+            return None;
+        }
+    }
+    JsonPointer::new(pointer).ok()
 }
 
 fn reject_input<D>(problems: &ProblemContext<D::Catalog>, violation: Violation) -> Response
@@ -166,186 +269,4 @@ where
 }
 
 #[cfg(test)]
-mod tests {
-    use axum::{
-        Router,
-        body::{Body, to_bytes},
-        extract::DefaultBodyLimit,
-        http::{StatusCode, header::CONTENT_TYPE},
-        routing::post,
-    };
-    use recourse::{
-        catalog::{Catalog, CatalogSpec, CodeNumber},
-        diagnostic::{DiagnosticType, NoEvidence},
-        http::Fixed,
-    };
-    use recourse_axum::RecourseLayer;
-    use serde::Deserialize;
-    use servlet::ecosystem::{tokio, tower::ServiceExt};
-
-    use super::*;
-
-    enum TestCatalog {}
-
-    impl CatalogSpec for TestCatalog {
-        const NAME: &'static str = "validation-test";
-        const PREFIX: &'static str = "VAL";
-        const TYPE_BASE: &'static str = "https://example.invalid/problems/";
-    }
-
-    enum InvalidBody {}
-
-    impl DiagnosticType for InvalidBody {
-        type Catalog = TestCatalog;
-        type Evidence = ValidationEvidence;
-        const NUMBER: CodeNumber = CodeNumber::new(1);
-        const TITLE: &'static str = "Invalid input";
-        const DETAIL: &'static str = "The supplied request is invalid.";
-        const SUGGESTIONS: &'static [&'static str] = &["Check the request input."];
-        const DOCS: &'static str = "The request must contain a supported value.";
-    }
-
-    impl HttpProblemType for InvalidBody {
-        type Policy = Fixed<422>;
-    }
-
-    enum Internal {}
-
-    impl DiagnosticType for Internal {
-        type Catalog = TestCatalog;
-        type Evidence = NoEvidence;
-        const NUMBER: CodeNumber = CodeNumber::new(2);
-        const TITLE: &'static str = "Internal error";
-        const DETAIL: &'static str = "The request could not be completed.";
-        const SUGGESTIONS: &'static [&'static str] = &["Retry the request."];
-        const DOCS: &'static str = "Contact support with the request ID.";
-    }
-
-    impl HttpProblemType for Internal {
-        type Policy = Fixed<500>;
-    }
-
-    #[derive(Deserialize)]
-    struct BodyInput {
-        count: u8,
-    }
-
-    impl Validate for BodyInput {
-        fn validate(&self) -> Result<(), ValidationEvidence> {
-            if self.count != 0 {
-                return Ok(());
-            }
-
-            let violation = body_violation(
-                "/count",
-                ViolationReason::OutOfRange,
-                "Use a positive count.",
-            );
-            Err(ValidationEvidence::new(vec![violation]).expect("one valid violation"))
-        }
-    }
-
-    fn router() -> Router {
-        Router::new().route(
-            "/",
-            post(|input: ValidatedJson<BodyInput, InvalidBody>| async move {
-                input.into_inner().count.to_string()
-            }),
-        )
-    }
-
-    fn request(media: &'static str, body: &'static str) -> Request {
-        Request::post("/")
-            .header(CONTENT_TYPE, media)
-            .body(Body::from(body))
-            .expect("valid fixture request")
-    }
-
-    #[tokio::test]
-    async fn validated_json_sanitizes_bad_input_and_preserves_http_rejections() {
-        let catalog = Catalog::<TestCatalog>::builder()
-            .problem::<InvalidBody>()
-            .problem::<Internal>()
-            .build()
-            .expect("valid fixture catalog");
-        let layer = RecourseLayer::builder(catalog)
-            .internal::<Internal>()
-            .discard_faults()
-            .build()
-            .expect("valid fixture layer");
-        let app = router().layer(DefaultBodyLimit::max(32)).layer(layer);
-
-        for (body, pointer) in [
-            ("{", ""),
-            (r#"{"count":"confidential"}"#, ""),
-            (r#"{"count":0}"#, "/count"),
-        ] {
-            let response = app
-                .clone()
-                .oneshot(request("application/json", body))
-                .await
-                .expect("router response");
-            assert_eq!(response.status(), StatusCode::UNPROCESSABLE_ENTITY);
-            assert_eq!(response.headers()[CONTENT_TYPE], "application/problem+json");
-            let bytes = to_bytes(response.into_body(), 4096)
-                .await
-                .expect("response body");
-            let problem: serde_json::Value = serde_json::from_slice(&bytes).expect("JSON problem");
-            assert_eq!(problem["code"], "VAL-1");
-            assert_eq!(
-                problem["evidence"]["violations"][0]["source"]["body"]["pointer"],
-                pointer
-            );
-            assert!(!String::from_utf8_lossy(&bytes).contains("confidential"));
-        }
-
-        for (media, body, status) in [
-            ("text/plain", "secret", StatusCode::UNSUPPORTED_MEDIA_TYPE),
-            (
-                "application/json",
-                r#"{"count":"confidential input over the body limit"}"#,
-                StatusCode::PAYLOAD_TOO_LARGE,
-            ),
-        ] {
-            let response = app
-                .clone()
-                .oneshot(request(media, body))
-                .await
-                .expect("router response");
-            assert_eq!(response.status(), status);
-            assert!(
-                to_bytes(response.into_body(), 4096)
-                    .await
-                    .expect("response body")
-                    .is_empty()
-            );
-        }
-
-        let response = app
-            .oneshot(request("application/json", r#"{"count":7}"#))
-            .await
-            .expect("router response");
-        assert_eq!(response.status(), StatusCode::OK);
-        assert_eq!(
-            to_bytes(response.into_body(), 4096)
-                .await
-                .expect("response body"),
-            "7"
-        );
-    }
-
-    #[tokio::test]
-    async fn missing_recourse_layer_returns_an_empty_internal_error() {
-        let response = router()
-            .oneshot(request("application/json", r#"{"count":7}"#))
-            .await
-            .expect("router response");
-        assert_eq!(response.status(), StatusCode::INTERNAL_SERVER_ERROR);
-        assert!(
-            to_bytes(response.into_body(), 4096)
-                .await
-                .expect("response body")
-                .is_empty()
-        );
-    }
-}
+mod tests;

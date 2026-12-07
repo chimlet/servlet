@@ -77,8 +77,12 @@ impl<T> Queue<T> {
         Ok(id)
     }
 
+    pub(crate) fn name(&self) -> &str {
+        &self.name
+    }
+
     pub(crate) async fn check_schema(&self) -> Result<(), Error> {
-        let indexed: bool = with_connection(&self.pool, |connection| {
+        let (indexed, dispatch_ready): (bool, bool) = with_connection(&self.pool, |connection| {
             Box::pin(async move {
                 sqlx::query(
                     "SELECT id, queue, payload, status, attempt, available_at, lease_expires_at,
@@ -88,12 +92,18 @@ impl<T> Queue<T> {
                 )
                 .execute(&mut *connection)
                 .await?;
-                sqlx::query_scalar(
+                sqlx::query_as(
                     "SELECT EXISTS (
                          SELECT 1 FROM pg_catalog.pg_index
                          WHERE indexrelid = pg_catalog.to_regclass('servlet_jobs.jobs_eligible')
                            AND indrelid = 'servlet_jobs.jobs'::regclass
                            AND indisvalid
+                     ), EXISTS (
+                         SELECT 1 FROM pg_catalog.pg_constraint
+                         WHERE conrelid = 'servlet_jobs.jobs'::regclass
+                           AND conname = 'jobs_dispatch_attempt_check'
+                           AND contype = 'c'
+                           AND convalidated
                      )",
                 )
                 .fetch_one(connection)
@@ -103,6 +113,9 @@ impl<T> Queue<T> {
         .await?;
         if !indexed {
             return Err(Error::EligibilityMigrationRequired);
+        }
+        if !dispatch_ready {
+            return Err(Error::DispatchMigrationRequired);
         }
         Ok(())
     }
@@ -176,42 +189,76 @@ impl<T> Queue<T> {
         claim: &Claim,
         retry_after_ms: Option<i64>,
         reason: &'static str,
-    ) -> Result<bool, Error> {
+        force_unknown: bool,
+    ) -> Result<Option<String>, Error> {
         let queue = self.name.clone();
         let (id, attempt) = (claim.id, claim.attempt);
-        let result = with_connection(&self.pool, move |connection| {
+        let status = with_connection(&self.pool, move |connection| {
             Box::pin(
-                sqlx::query(
+                sqlx::query_scalar(
                     "WITH locked AS MATERIALIZED (
-                             SELECT id, lease_expires_at
+                             SELECT id, lease_expires_at, CASE
+                                 WHEN dispatch_attempt IS NOT NULL OR $6 THEN 'unknown'
+                                 WHEN $4::bigint IS NULL THEN 'failed'
+                                 ELSE 'pending'
+                             END AS next_status
                              FROM servlet_jobs.jobs
                              WHERE queue = $1 AND id = $2 AND attempt = $3 AND status = 'running'
                              FOR UPDATE
                          )
                          UPDATE servlet_jobs.jobs AS job
-                         SET status = CASE WHEN $4::bigint IS NULL THEN 'failed' ELSE 'pending' END,
-                             available_at = COALESCE(
-                                 clock_timestamp() + $4::bigint * INTERVAL '1 millisecond',
-                                 available_at
-                             ),
+                         SET status = locked.next_status,
+                             available_at = CASE WHEN locked.next_status = 'pending'
+                                 THEN clock_timestamp() + $4::bigint * INTERVAL '1 millisecond'
+                                 ELSE job.available_at END,
                              lease_expires_at = NULL,
-                             finished_at = CASE WHEN $4::bigint IS NULL THEN clock_timestamp() END,
+                             finished_at = CASE WHEN locked.next_status <> 'pending'
+                                 THEN clock_timestamp() END,
                              failure_reason = $5
                          FROM locked
-                         WHERE job.id = locked.id AND locked.lease_expires_at > clock_timestamp()",
+                         WHERE job.id = locked.id AND locked.lease_expires_at > clock_timestamp()
+                         RETURNING job.status",
                 )
                 .bind(queue)
                 .bind(id)
                 .bind(attempt)
                 .bind(retry_after_ms)
                 .bind(reason)
-                .execute(connection),
+                .bind(force_unknown)
+                .fetch_optional(connection),
             )
         })
         .await?;
 
-        Ok(result.rows_affected() == 1)
+        Ok(status)
     }
+}
+
+pub(crate) async fn mark_dispatched(
+    transaction: &mut Transaction<'_, Postgres>,
+    queue: &str,
+    id: i64,
+    attempt: i32,
+) -> Result<bool, Error> {
+    // Keep the same fence as completion, including expiry after the row lock.
+    let result = sqlx::query(
+        "WITH locked AS MATERIALIZED (
+             SELECT id, lease_expires_at
+             FROM servlet_jobs.jobs
+             WHERE queue = $1 AND id = $2 AND attempt = $3 AND status = 'running'
+               AND dispatch_attempt IS NULL
+             FOR UPDATE
+         )
+         UPDATE servlet_jobs.jobs AS job SET dispatch_attempt = $3
+         FROM locked
+         WHERE job.id = locked.id AND locked.lease_expires_at > clock_timestamp()",
+    )
+    .bind(queue)
+    .bind(id)
+    .bind(attempt)
+    .execute(&mut **transaction)
+    .await?;
+    Ok(result.rows_affected() == 1)
 }
 
 pub(crate) enum ClaimOutcome {
